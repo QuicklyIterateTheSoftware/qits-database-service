@@ -20,9 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pact-foundation/pact-go/v2/consumer"
-	"github.com/pact-foundation/pact-go/v2/matchers"
-
 	certificatesgoldenmasters "qits.wohlben.eu/qits-certificates-golden-masters"
 	"qits.wohlben.eu/qits-database-service/internal/api"
 	"qits.wohlben.eu/qits-database-service/internal/collector"
@@ -30,6 +27,7 @@ import (
 	"qits.wohlben.eu/qits-database-service/internal/otlpsend"
 	"qits.wohlben.eu/qits-database-service/internal/owners"
 	"qits.wohlben.eu/qits-database-service/internal/testkit"
+	deploymentsgoldenmasters "qits.wohlben.eu/qits-deployments-golden-masters"
 	idpgoldenmasters "qits.wohlben.eu/qits-idp-golden-masters"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/contracts"
@@ -142,43 +140,24 @@ func ownPacts(t *testing.T) []contracts.ConsumerPact {
 		},
 	})
 
-	// qits-deployments' golden master of listDatabaseClaims ships with its
-	// next release (qdeps-rr-52). Until this repository can require that
-	// qits-deployments-golden-masters version, the row below spells the
-	// recording by hand: same state, path and answer shape.
-	claimsPact := contracts.ConsumerPact{
-		Consumer: decl.Repository,
-		Provider: "qits-deployments-service",
-		Rows: []contracts.Row{{
-			Trigger:     contracts.OnSchedule("every owners interval"),
-			State:       "an application holding a database",
-			Params:      map[string]any{"application": "contract-app-00000001", "environmentName": "contract-00000001", "resource": "db"},
-			OperationID: "listDatabaseClaims",
-			Client:      "internal/owners.HTTPSource.Owners",
-			Exchange: func(i *consumer.V4UnconfiguredInteraction) *consumer.V4InteractionWithResponse {
-				return i.WithRequest("GET", owners.Path).
-					WillRespondWith(http.StatusOK, func(b *consumer.V4ResponseBuilder) {
-						b.Header("Content-Type", matchers.Term("application/json", `application/json.*`))
-						b.JSONBody(matchers.Map{
-							"claims": matchers.EachLike(matchers.Map{
-								"database":        matchers.Like("qits_contract_app_00000001"),
-								"applicationName": matchers.Like("contract-app-00000001"),
-							}, 1),
-						})
-					})
-			},
-			Call: func(ctx context.Context, base string) error {
-				m, err := (&owners.HTTPSource{BaseURL: base}).Owners(ctx)
-				if err != nil {
-					return err
-				}
-				if len(m) == 0 {
-					return errors.New("no claim read")
-				}
-				return nil
-			},
-		}},
-	}
+	deployments := contracts.MustReadGoldenMasters(t, deploymentsgoldenmasters.FS, "qits-deployments-service")
+	claimsPact := deployments.Pact(t, decl.Repository, nil, contracts.GoldenRow{
+		Trigger:     contracts.OnSchedule("every owners interval"),
+		State:       "an application holding a database",
+		OperationID: "listDatabaseClaims",
+		Client:      "internal/owners.HTTPSource.Owners",
+		Consumes:    []string{"claims[].database", "claims[].applicationName"},
+		Call: func(ctx context.Context, base string, _ contracts.Operation) error {
+			m, err := (&owners.HTTPSource{BaseURL: base}).Owners(ctx)
+			if err != nil {
+				return err
+			}
+			if len(m) == 0 {
+				return errors.New("no claim read")
+			}
+			return nil
+		},
+	})
 	return []contracts.ConsumerPact{idpPact, certificatesPact, exportPact, claimsPact}
 }
 
