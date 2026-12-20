@@ -21,6 +21,7 @@ type fakeReader struct {
 	stmts      *postgres.Statements
 	stmtErr    error
 	stmtDBs    []string
+	ids        []int64
 	tables     *postgres.Tables
 	tablesErr  error
 	calls      int
@@ -33,10 +34,11 @@ func (f *fakeReader) Cluster(context.Context) (*postgres.Cluster, error) {
 	f.calls++
 	return f.cluster, f.clusterErr
 }
-func (f *fakeReader) Statements(_ context.Context, db string) (*postgres.Statements, error) {
+func (f *fakeReader) Statements(_ context.Context, db string, ids []int64) (*postgres.Statements, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stmtDBs = append(f.stmtDBs, db)
+	f.ids = ids
 	return f.stmts, f.stmtErr
 }
 func (f *fakeReader) Tables(context.Context) (*postgres.Tables, error) {
@@ -97,7 +99,11 @@ func cluster() *postgres.Cluster {
 			{Database: "shop", State: "idle", Count: 3},
 			{Database: "shop", State: "starting", Count: 1},
 		},
-		Running:      []postgres.RunningQuery{{Database: "shop", Query: "SELECT ?", DurationSeconds: 4.5}},
+		Running: []postgres.RunningQuery{
+			{Database: "shop", QueryID: 77, DurationSeconds: 4.5},
+			{Database: "shop", QueryID: 78, DurationSeconds: 2},
+			{Database: "shop", DurationSeconds: 1},
+		},
 		RunningCount: map[string]int64{"shop": 2},
 		Blocked:      map[string]int64{"shop": 1},
 		WALSizeBytes: 16 << 20,
@@ -111,6 +117,7 @@ func statements() *postgres.Statements {
 		Calls: map[string]int64{"shop": 50, "postgres": 5},
 		Top:   []postgres.Statement{{Database: "shop", QueryID: -42, Query: "SELECT $1", Calls: 50, TotalMs: 100, MeanMs: 2}},
 		Since: since,
+		Texts: map[int64]string{77: "SELECT pg_sleep($1)"},
 	}
 }
 
@@ -178,8 +185,17 @@ func TestSampleSendsClusterMetrics(t *testing.T) {
 	if point(t, got["qits.db.queries.blocked"], "database", "shop").Value != 1 || point(t, got["qits.db.queries.running"], "database", "shop").Value != 2 {
 		t.Error("running or blocked")
 	}
-	if p := point(t, got["qits.db.query.duration"], "query", "SELECT ?"); p.Value != 4.5 || p.Attrs["database"] != "shop" {
+	if p := point(t, got["qits.db.query.duration"], "query_id", "77"); p.Value != 4.5 || p.Attrs["query"] != "SELECT pg_sleep($1)" || p.Attrs["database"] != "shop" {
 		t.Errorf("duration = %+v", p)
+	}
+	if p := point(t, got["qits.db.query.duration"], "query_id", "78"); p.Attrs["query"] != "-" {
+		t.Errorf("a query id without text = %+v", p)
+	}
+	if p := point(t, got["qits.db.query.duration"], "query_id", "-"); p.Attrs["query"] != "-" || p.Value != 1 {
+		t.Errorf("a query without id = %+v", p)
+	}
+	if len(r.ids) != 2 || r.ids[0] != 77 || r.ids[1] != 78 {
+		t.Errorf("asked texts for %v", r.ids)
 	}
 	if point(t, got["qits.db.wal.size"]).Value != 16<<20 || point(t, got["qits.db.wal.bytes"]).Value != 999 {
 		t.Error("wal")
@@ -276,6 +292,9 @@ func TestSampleWithoutStatements(t *testing.T) {
 	}
 	if _, ok := got["qits.db.up"]; !ok {
 		t.Error("the other metrics went missing")
+	}
+	if p := point(t, got["qits.db.query.duration"], "query_id", "77"); p.Attrs["query"] != "-" {
+		t.Errorf("a label without pg_stat_statements: %+v", p)
 	}
 	if strings.Count(buf.String(), "not available; leaving out") != 1 {
 		t.Errorf("log = %s", buf.String())

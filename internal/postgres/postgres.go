@@ -110,11 +110,12 @@ type Connections struct {
 	Count    int64
 }
 
-// RunningQuery is one active query.
+// RunningQuery is one active query. Its text is never read: pg_stat_activity
+// holds the literal values. QueryID is pg_stat_activity.query_id, the
+// pg_stat_statements queryid; 0 when Postgres computed none.
 type RunningQuery struct {
-	Database string
-	// Query is the normalised, shortened text.
-	Query           string
+	Database        string
+	QueryID         int64
 	DurationSeconds float64
 }
 
@@ -245,8 +246,8 @@ func connections(ctx context.Context, conn *pgx.Conn) ([]Connections, error) {
 // activity reads the longest running queries per database, and the active
 // and blocked session counts. The service's own session is left out.
 func (r *Reader) activity(ctx context.Context, conn *pgx.Conn, c *Cluster) error {
-	rows, err := conn.Query(ctx, `SELECT datname, query, EXTRACT(EPOCH FROM clock_timestamp() - query_start)::float8
-		FROM (SELECT datname, query, query_start,
+	rows, err := conn.Query(ctx, `SELECT datname, COALESCE(query_id, 0), EXTRACT(EPOCH FROM clock_timestamp() - query_start)::float8
+		FROM (SELECT datname, query_id, query_start,
 			row_number() OVER (PARTITION BY datname ORDER BY query_start) AS rn
 			FROM pg_stat_activity
 			WHERE state = 'active' AND backend_type = 'client backend' AND pid <> pg_backend_pid()
@@ -257,13 +258,13 @@ func (r *Reader) activity(ctx context.Context, conn *pgx.Conn, c *Cluster) error
 	}
 	running, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (RunningQuery, error) {
 		var q RunningQuery
-		err := row.Scan(&q.Database, &q.Query, &q.DurationSeconds)
+		err := row.Scan(&q.Database, &q.QueryID, &q.DurationSeconds)
 		return q, err
 	})
 	if err != nil {
 		return fmt.Errorf("read the running queries: %w", err)
 	}
-	c.Running = mergeRunning(running, r.LabelLength)
+	c.Running = mergeRunning(running)
 
 	rows, err = conn.Query(ctx, `SELECT datname,
 		count(*) FILTER (WHERE state = 'active' AND pid <> pg_backend_pid()),
@@ -287,20 +288,17 @@ func (r *Reader) activity(ctx context.Context, conn *pgx.Conn, c *Cluster) error
 	return nil
 }
 
-// mergeRunning labels each query, leaves out the ones QueryLabel refuses,
-// and keeps the longest duration of the queries in one database that get
-// the same label.
-func mergeRunning(in []RunningQuery, labelLength int) []RunningQuery {
-	type key struct{ db, q string }
+// mergeRunning keeps the longest duration of the running queries of one
+// database that share a query id.
+func mergeRunning(in []RunningQuery) []RunningQuery {
+	type key struct {
+		db string
+		id int64
+	}
 	index := map[key]int{}
 	var out []RunningQuery
 	for _, q := range in {
-		label, ok := QueryLabel(q.Query, labelLength)
-		if !ok {
-			continue
-		}
-		q.Query = label
-		k := key{q.Database, q.Query}
+		k := key{q.Database, q.QueryID}
 		if i, ok := index[k]; ok {
 			if q.DurationSeconds > out[i].DurationSeconds {
 				out[i].DurationSeconds = q.DurationSeconds
@@ -333,12 +331,16 @@ type Statements struct {
 	// Since is when the counters started: the view's stats_reset, else the
 	// server start.
 	Since time.Time
+	// Texts are the labels of the query ids asked for, by id; an id with no
+	// entry, or whose text QueryLabel refuses, is missing.
+	Texts map[int64]string
 }
 
 // Statements reads pg_stat_statements through a session to database, the one
-// that holds the extension. It returns ErrNoStatements when the extension is
+// that holds the extension, and the labels of the query ids in ids (those of
+// the running queries). It returns ErrNoStatements when the extension is
 // missing there or the library is not preloaded.
-func (r *Reader) Statements(ctx context.Context, database string) (*Statements, error) {
+func (r *Reader) Statements(ctx context.Context, database string, ids []int64) (*Statements, error) {
 	conn, err := r.Connect(ctx, database)
 	if err != nil {
 		return nil, err
@@ -367,7 +369,7 @@ func (r *Reader) Statements(ctx context.Context, database string) (*Statements, 
 	if err != nil {
 		return nil, statementsErr(err)
 	}
-	s := &Statements{Calls: map[string]int64{}}
+	s := &Statements{Calls: map[string]int64{}, Texts: map[int64]string{}}
 	all, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Statement, error) {
 		var st Statement
 		err := row.Scan(&st.Database, &st.QueryID, &st.Query, &st.Calls, &st.TotalMs)
@@ -400,6 +402,27 @@ func (r *Reader) Statements(ctx context.Context, database string) (*Statements, 
 	if err := conn.QueryRow(ctx, `SELECT COALESCE((SELECT stats_reset FROM pg_stat_statements_info), pg_postmaster_start_time())`).
 		Scan(&s.Since); err != nil {
 		return nil, statementsErr(err)
+	}
+	if len(ids) > 0 {
+		rows, err := conn.Query(ctx, `SELECT queryid, min(query) FROM pg_stat_statements
+			WHERE queryid = ANY($1) GROUP BY queryid`, ids)
+		if err != nil {
+			return nil, statementsErr(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			var text string
+			if err := rows.Scan(&id, &text); err != nil {
+				return nil, statementsErr(err)
+			}
+			if label, ok := QueryLabel(text, r.LabelLength); ok {
+				s.Texts[id] = label
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, statementsErr(err)
+		}
 	}
 	return s, nil
 }

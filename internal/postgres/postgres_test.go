@@ -159,6 +159,20 @@ func TestClusterAsMonitor(t *testing.T) {
 		_, _ = waiter.Exec(waitCtx, "SELECT count(*) FROM orders WHERE id > 1000")
 	}()
 	defer func() { stopWait(); <-waited }()
+	// A third session sleeps: it is past parsing, so it has a query id. The
+	// blocked one waits inside parsing and has none yet.
+	sleeper, err := pgx.Connect(ctx, testkit.WithUser(t, super, "postgres", "postgres", "shop"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sleeper.Close(ctx)
+	sleepCtx, stopSleep := context.WithCancel(ctx)
+	slept := make(chan struct{})
+	go func() {
+		defer close(slept)
+		_, _ = sleeper.Exec(sleepCtx, "SELECT pg_sleep(5)")
+	}()
+	defer func() { stopSleep(); <-slept }()
 
 	r := reader(t, "postgres")
 	var c *Cluster
@@ -167,7 +181,7 @@ func TestClusterAsMonitor(t *testing.T) {
 		if c, err = r.Cluster(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if c.Blocked["shop"] >= 1 || time.Now().After(deadline) {
+		if c.Blocked["shop"] >= 1 && c.RunningCount["shop"] >= 2 || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -180,7 +194,7 @@ func TestClusterAsMonitor(t *testing.T) {
 	}
 	found := false
 	for _, q := range c.Running {
-		if q.Database == "shop" && q.Query == "SELECT count(*) FROM orders WHERE id > ?" && q.DurationSeconds >= 0 {
+		if q.Database == "shop" && q.QueryID != 0 && q.DurationSeconds >= 0 {
 			found = true
 		}
 	}
@@ -232,7 +246,7 @@ func TestStatementsAsMonitor(t *testing.T) {
 	for range 5 {
 		testkit.Exec(t, shopDSN, "SELECT count(*) FROM orders WHERE note LIKE 'x%'")
 	}
-	s, err := reader(t, "postgres").Statements(context.Background(), "postgres")
+	s, err := reader(t, "postgres").Statements(context.Background(), "postgres", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,6 +267,24 @@ func TestStatementsAsMonitor(t *testing.T) {
 	if !found {
 		t.Errorf("top statements = %+v", s.Top)
 	}
+	var likeID int64
+	for _, st := range s.Top {
+		if st.Database == "shop" && strings.Contains(st.Query, "LIKE") {
+			likeID = st.QueryID
+		}
+	}
+	// The labels of running query ids come from pg_stat_statements' own
+	// normalised text; an unknown id gets none.
+	s, err = reader(t, "postgres").Statements(context.Background(), "postgres", []int64{likeID, 12345})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := s.Texts[likeID]; !strings.Contains(text, "LIKE $1") || strings.Contains(text, "x%") {
+		t.Errorf("text of %d = %q", likeID, text)
+	}
+	if _, ok := s.Texts[12345]; ok || len(s.Texts) != 1 {
+		t.Errorf("texts = %v", s.Texts)
+	}
 	for db, n := range perDB {
 		if n > 10 {
 			t.Errorf("%s has %d statements, more than 2×5", db, n)
@@ -262,7 +294,7 @@ func TestStatementsAsMonitor(t *testing.T) {
 
 func TestStatementsMissingExtension(t *testing.T) {
 	shop(t)
-	_, err := reader(t, "postgres").Statements(context.Background(), "shop")
+	_, err := reader(t, "postgres").Statements(context.Background(), "shop", nil)
 	if !errors.Is(err, ErrNoStatements) {
 		t.Fatalf("err = %v", err)
 	}
@@ -287,7 +319,7 @@ func TestUnreachable(t *testing.T) {
 	if _, err := r.Tables(ctx); err == nil {
 		t.Error("Tables: no error")
 	}
-	if _, err := r.Statements(ctx, "postgres"); err == nil || errors.Is(err, ErrNoStatements) {
+	if _, err := r.Statements(ctx, "postgres", nil); err == nil || errors.Is(err, ErrNoStatements) {
 		t.Errorf("Statements: %v", err)
 	}
 }

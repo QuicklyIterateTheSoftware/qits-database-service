@@ -31,7 +31,7 @@ import (
 type Reader interface {
 	Primary() string
 	Cluster(ctx context.Context) (*postgres.Cluster, error)
-	Statements(ctx context.Context, database string) (*postgres.Statements, error)
+	Statements(ctx context.Context, database string, ids []int64) (*postgres.Statements, error)
 	Tables(ctx context.Context) (*postgres.Tables, error)
 }
 
@@ -197,10 +197,14 @@ func (c *Collector) Sample(ctx context.Context) {
 		c.o.Log.Info("reading Postgres again")
 		c.downWarned = false
 	}
-	batch := append([]metrics.Metric{c.up(1)}, c.clusterMetrics(cl)...)
 	db := c.statementsDatabase()
-	st, err := c.o.Reader.Statements(ctx, db)
+	st, err := c.o.Reader.Statements(ctx, db, runningIDs(cl.Running))
 	available := err == nil
+	var texts map[int64]string
+	if err == nil {
+		texts = st.Texts
+	}
+	batch := append([]metrics.Metric{c.up(1)}, c.clusterMetrics(cl, texts)...)
 	switch {
 	case err == nil:
 		batch = append(batch, c.statementMetrics(st, len(cl.Databases))...)
@@ -280,8 +284,20 @@ func sum(name, unit, desc string, integer bool) metrics.Metric {
 	return metrics.Metric{Name: name, Unit: unit, Description: desc, Kind: metrics.Sum, Integer: integer}
 }
 
-// clusterMetrics are the metrics of one cluster sample.
-func (c *Collector) clusterMetrics(cl *postgres.Cluster) []metrics.Metric {
+// runningIDs are the query ids of the running queries, without 0.
+func runningIDs(running []postgres.RunningQuery) []int64 {
+	var ids []int64
+	for _, q := range running {
+		if q.QueryID != 0 {
+			ids = append(ids, q.QueryID)
+		}
+	}
+	return ids
+}
+
+// clusterMetrics are the metrics of one cluster sample. texts label the
+// running queries by query id; a query without a label gets "-".
+func (c *Collector) clusterMetrics(cl *postgres.Cluster, texts map[int64]string) []metrics.Metric {
 	ttl := c.ttl(c.o.SampleInterval)
 	n := len(cl.Databases)
 	size := gauge("qits.db.database.size", "By", "Size of a database.", true)
@@ -326,7 +342,14 @@ func (c *Collector) clusterMetrics(cl *postgres.Cluster) []metrics.Metric {
 
 	durations := gauge("qits.db.query.duration", "s", "How long the longest running queries of a database have run.", false)
 	for _, q := range cl.Running {
-		durations.Add(q.DurationSeconds, time.Time{}, "database", q.Database, "application", c.app(q.Database), "query", q.Query)
+		id, text := "-", "-"
+		if q.QueryID != 0 {
+			id = strconv.FormatInt(q.QueryID, 10)
+		}
+		if t, ok := texts[q.QueryID]; ok && q.QueryID != 0 {
+			text = t
+		}
+		durations.Add(q.DurationSeconds, time.Time{}, "database", q.Database, "application", c.app(q.Database), "query_id", id, "query", text)
 	}
 	maxConns := gauge("qits.db.connections.max", "{connection}", "The server's max_connections.", true)
 	maxConns.Add(float64(cl.MaxConnections), time.Time{})

@@ -20,9 +20,11 @@ Reads the platform Postgres's own statistics and sends them as OTel metrics to q
   metric declares `qits.series-limit` and `qits.series-ttl` (3 intervals). `qits.db.table.size` also
   declares `qits.chart=pie` and `qits.chart.levels=database,table`. The address, resource and bearer
   are those of `qits-integrations-golib/telemetry`.
-- Query texts become labels only after normalising (literals become `?`, at most 120 characters).
-  A text with the word `password`, and any CREATE or ALTER of a ROLE or USER, is left out; the value
-  after `PASSWORD` is redacted in any case.
+- Query labels come only from `pg_stat_statements`, whose text Postgres has already normalised
+  (constants are `$1`, `$2`, …); the service never parses SQL. `pg_stat_activity.query` is never
+  read: a running query is labelled by its `query_id` and the `pg_stat_statements` text of that id,
+  or `-`. A text with the word `password`, or any CREATE or ALTER of a ROLE or USER, never becomes a
+  label. Labels keep at most 120 characters.
 - When Postgres is down it sends `qits.db.up 0` and keeps trying; its health stays up.
 - When `pg_stat_statements` is missing it logs one warning and leaves those metrics out.
 

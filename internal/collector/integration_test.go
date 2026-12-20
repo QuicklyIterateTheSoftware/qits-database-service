@@ -2,9 +2,11 @@ package collector
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -74,22 +76,32 @@ func TestEndToEndAgainstPostgres(t *testing.T) {
 		"SELECT count(*) FROM items",
 	)
 
-	// pg_stat_statements has seen a role made with a password, and a query
-	// naming a password runs while the sample is taken.
+	// pg_stat_statements has seen a role made with a password (the test
+	// cluster drops utility statements, so it may not), and two queries that
+	// pg_stat_statements knows run while the sample is taken: one naming a
+	// password, one holding a literal value.
 	ctx := context.Background()
 	testkit.Exec(t, super, "DROP ROLE IF EXISTS leaky", "CREATE ROLE leaky LOGIN PASSWORD 'hunter2-secret'")
-	sleeper, err := pgx.Connect(ctx, super)
-	if err != nil {
-		t.Fatal(err)
+	// Aliases do not change a query id, so the two differ in their columns.
+	const secretQuery = `SELECT pg_sleep(%s) AS "password", 'hunter2-secret', 1`
+	const literalQuery = `SELECT pg_sleep(%s), 'literal-value-42'`
+	// The warm-up runs give pg_stat_statements the texts. An integer, as in
+	// the runs below: a constant of another type gives another query id.
+	testkit.Exec(t, e2e, fmt.Sprintf(secretQuery, "0"), fmt.Sprintf(literalQuery, "0"))
+	for _, q := range []string{secretQuery, literalQuery} {
+		conn, err := pgx.Connect(ctx, e2e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		runCtx, stop := context.WithCancel(ctx)
+		ran := make(chan struct{})
+		go func() {
+			defer close(ran)
+			_, _ = conn.Exec(runCtx, fmt.Sprintf(q, "5"))
+		}()
+		defer func() { stop(); <-ran }()
 	}
-	defer sleeper.Close(ctx)
-	sleepCtx, stopSleep := context.WithCancel(ctx)
-	slept := make(chan struct{})
-	go func() {
-		defer close(slept)
-		_, _ = sleeper.Exec(sleepCtx, `SELECT pg_sleep(5) AS "password", 'hunter2-secret'`)
-	}()
-	defer func() { stopSleep(); <-slept }()
 	testkit.Exec(t, super, "SELECT pg_sleep(0.3)")
 
 	cfg, err := pgx.ParseConfig(testkit.MonitorDSN(t, "postgres"))
@@ -140,6 +152,17 @@ func TestEndToEndAgainstPostgres(t *testing.T) {
 			t.Errorf("no %s", name)
 		}
 	}
+	// The running query with a literal is labelled with pg_stat_statements'
+	// text, the one naming a password with "-".
+	var labels []string
+	for _, dp := range rec.get("qits.db.query.duration").GetGauge().DataPoints {
+		if a := attrs(dp); a["database"] == "e2e" {
+			labels = append(labels, a["query"])
+		}
+	}
+	if !slices.Contains(labels, "SELECT pg_sleep($1), $2") || !slices.Contains(labels, "-") {
+		t.Errorf("running query labels of e2e = %q", labels)
+	}
 	rec.mu.Lock()
 	for name, m := range rec.metrics {
 		var dps []*metricspb.NumberDataPoint
@@ -152,6 +175,9 @@ func TestEndToEndAgainstPostgres(t *testing.T) {
 			for _, v := range attrs(dp) {
 				if strings.Contains(v, "hunter2") || strings.Contains(strings.ToLower(v), "password") {
 					t.Errorf("%s exports a credential: %q", name, v)
+				}
+				if strings.Contains(v, "literal-value") || strings.Contains(v, "'") {
+					t.Errorf("%s exports a literal value: %q", name, v)
 				}
 			}
 		}
