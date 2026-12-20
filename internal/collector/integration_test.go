@@ -118,6 +118,7 @@ func TestEndToEndAgainstPostgres(t *testing.T) {
 	}
 	c := New(Options{Reader: reader, Sink: sender, SampleInterval: 30 * time.Second, TableInterval: 2 * time.Minute, TopQueries: 5, TopStatements: 10})
 	c.SampleTables(ctx)
+	c.SampleStatements(ctx)
 	c.Sample(ctx)
 
 	size := rec.get("qits.db.table.size")
@@ -147,7 +148,7 @@ func TestEndToEndAgainstPostgres(t *testing.T) {
 		t.Errorf("up = %d", up)
 	}
 	for _, name := range []string{"qits.db.database.size", "qits.db.wal.size", "qits.db.connections", "qits.db.transactions",
-		"qits.db.queries", "qits.db.statement.calls", "qits.db.statement.time.mean", "qits.db.checkpoints", "qits.db.dead_tuples"} {
+		"qits.db.queries", "qits.db.statement.calls", "qits.db.statement.time.total", "qits.db.checkpoints", "qits.db.dead_tuples"} {
 		if m := rec.get(name); m == nil {
 			t.Errorf("no %s", name)
 		}

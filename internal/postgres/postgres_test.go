@@ -52,6 +52,12 @@ func shop(t *testing.T) {
 		"CREATE SCHEMA billing",
 		"CREATE TABLE billing.invoices (id bigint)",
 		"CREATE MATERIALIZED VIEW order_count AS SELECT count(*) FROM orders",
+		"CREATE TABLE events (id bigint, at date) PARTITION BY RANGE (at)",
+		"CREATE TABLE events_2025 PARTITION OF events FOR VALUES FROM ('2025-01-01') TO ('2026-01-01') PARTITION BY LIST (id)",
+		"CREATE TABLE events_2025_a PARTITION OF events_2025 FOR VALUES IN (1)",
+		"CREATE TABLE events_2026 PARTITION OF events FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')",
+		"INSERT INTO events SELECT 1, '2025-06-01' FROM generate_series(1, 500)",
+		"INSERT INTO events SELECT 2, '2026-06-01' FROM generate_series(1, 500)",
 		"SELECT lo_from_bytea(0, decode(repeat('ab', 4096), 'hex'))",
 		"ANALYZE",
 	)
@@ -76,13 +82,22 @@ func TestTablesWalksEveryDatabase(t *testing.T) {
 	for _, tb := range tables.Tables {
 		sizes[tb.Database+"/"+tb.Name] = tb.Bytes
 	}
-	for _, name := range []string{"shop/orders", "shop/billing.invoices", "shop/order_count", "shop/pg_largeobject"} {
+	for _, name := range []string{"shop/orders", "shop/billing.invoices", "shop/order_count", "shop/pg_largeobject", "shop/events"} {
 		if _, ok := sizes[name]; !ok {
 			t.Errorf("no size for %s in %v", name, sizes)
 		}
 	}
 	if sizes["shop/orders"] < 100_000 {
 		t.Errorf("orders is %d bytes, which leaves out the heap or the index", sizes["shop/orders"])
+	}
+	// Partitions, nested ones too, add up under their top table.
+	for _, name := range []string{"shop/events_2025", "shop/events_2025_a", "shop/events_2026"} {
+		if _, ok := sizes[name]; ok {
+			t.Errorf("a partition is reported on its own: %s", name)
+		}
+	}
+	if sizes["shop/events"] < 2*8192 {
+		t.Errorf("events is %d bytes, less than its two filled partitions", sizes["shop/events"])
 	}
 	if _, ok := sizes["postgres/pg_largeobject"]; ok {
 		t.Error("an empty pg_largeobject is reported")
@@ -246,7 +261,12 @@ func TestStatementsAsMonitor(t *testing.T) {
 	for range 5 {
 		testkit.Exec(t, shopDSN, "SELECT count(*) FROM orders WHERE note LIKE 'x%'")
 	}
-	s, err := reader(t, "postgres").Statements(context.Background(), "postgres", nil)
+	// Twelve more statements in shop, each its own entry, so the cap of five
+	// per database has to cut.
+	for i := 1; i <= 12; i++ {
+		testkit.Exec(t, shopDSN, "SELECT 1"+strings.Repeat(", 1", i))
+	}
+	s, err := reader(t, "postgres").Statements(context.Background(), "postgres", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +295,7 @@ func TestStatementsAsMonitor(t *testing.T) {
 	}
 	// The labels of running query ids come from pg_stat_statements' own
 	// normalised text; an unknown id gets none.
-	s, err = reader(t, "postgres").Statements(context.Background(), "postgres", []int64{likeID, 12345})
+	s, err = reader(t, "postgres").Statements(context.Background(), "postgres", []int64{likeID, 12345}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,16 +305,23 @@ func TestStatementsAsMonitor(t *testing.T) {
 	if _, ok := s.Texts[12345]; ok || len(s.Texts) != 1 {
 		t.Errorf("texts = %v", s.Texts)
 	}
+	if len(s.Top) != 0 {
+		t.Errorf("top statements read without asking: %+v", s.Top)
+	}
 	for db, n := range perDB {
-		if n > 10 {
-			t.Errorf("%s has %d statements, more than 2×5", db, n)
+		if n > 5 {
+			t.Errorf("%s has %d statements, more than 5", db, n)
 		}
+	}
+	// Three by total time and two by mean time; overlaps leave three to five.
+	if perDB["shop"] < 3 {
+		t.Errorf("shop has %d top statements, want 3 to 5", perDB["shop"])
 	}
 }
 
 func TestStatementsMissingExtension(t *testing.T) {
 	shop(t)
-	_, err := reader(t, "postgres").Statements(context.Background(), "shop", nil)
+	_, err := reader(t, "postgres").Statements(context.Background(), "shop", nil, true)
 	if !errors.Is(err, ErrNoStatements) {
 		t.Fatalf("err = %v", err)
 	}
@@ -319,7 +346,7 @@ func TestUnreachable(t *testing.T) {
 	if _, err := r.Tables(ctx); err == nil {
 		t.Error("Tables: no error")
 	}
-	if _, err := r.Statements(ctx, "postgres", nil); err == nil || errors.Is(err, ErrNoStatements) {
+	if _, err := r.Statements(ctx, "postgres", nil, true); err == nil || errors.Is(err, ErrNoStatements) {
 		t.Errorf("Statements: %v", err)
 	}
 }
@@ -366,4 +393,35 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+func TestConnectionStatesFold(t *testing.T) {
+	for in, want := range map[string]string{
+		"active": "active", "fastpath function call": "active", "idle": "idle",
+		"idle in transaction": "idle in transaction", "idle in transaction (aborted)": "idle in transaction",
+		"disabled": "other", "unknown": "other", "": "other",
+	} {
+		if got := ConnectionState(in); got != want {
+			t.Errorf("ConnectionState(%q) = %q, want %q", in, got, want)
+		}
+	}
+	got := foldConnections([]Connections{
+		{Database: "shop", State: "idle in transaction", Count: 1},
+		{Database: "shop", State: "idle in transaction (aborted)", Count: 2},
+		{Database: "shop", State: "disabled", Count: 4},
+		{Database: "app", State: "fastpath function call", Count: 8},
+	})
+	want := []Connections{
+		{Database: "shop", State: "idle in transaction", Count: 3},
+		{Database: "shop", State: "other", Count: 4},
+		{Database: "app", State: "active", Count: 8},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("got %+v, want %+v", got, want)
+		}
+	}
 }

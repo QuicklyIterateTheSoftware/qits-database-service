@@ -67,7 +67,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		return fmt.Errorf("the monitoring connection: %w", err)
 	}
 
-	shutdownTelemetry, err := telemetry.Setup(ctx, telemetry.Options{Tokens: tokenSource})
+	shutdownTelemetry, err := telemetry.Setup(ctx, telemetry.Options{Tokens: tokenSource, MetricInterval: cfg.RuntimeMetricInterval})
 	exporting := true
 	switch {
 	case errors.Is(err, telemetry.ErrNoEndpoint):
@@ -117,6 +117,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		Log:                log,
 		SampleInterval:     cfg.SampleInterval,
 		TableInterval:      cfg.TableInterval,
+		StatementInterval:  cfg.StatementInterval,
 		StatementsDatabase: cfg.StatementsDatabase,
 		TopQueries:         cfg.TopQueries,
 		TopStatements:      cfg.TopStatements,

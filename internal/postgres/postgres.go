@@ -34,8 +34,8 @@ type Reader struct {
 	ConnectTimeout time.Duration
 	// TopQueries is how many running queries are read per database.
 	TopQueries int
-	// TopStatements is how many statements are read per database, by total
-	// time and by mean time.
+	// TopStatements is the most statements read per database: half by total
+	// time, half by mean time.
 	TopStatements int
 	// LabelLength is the most characters a query label keeps.
 	LabelLength int
@@ -158,8 +158,27 @@ type Cluster struct {
 }
 
 // ConnectionStates are the states every database reports, zero or not, so a
-// series does not vanish when its count drops to zero.
-var ConnectionStates = []string{"active", "idle", "idle in transaction", "idle in transaction (aborted)", "fastpath function call", "disabled"}
+// series does not vanish when its count drops to zero. Postgres knows more
+// states; ConnectionState folds them into these four, so each database costs
+// four series and the counts still add up to all its sessions.
+var ConnectionStates = []string{"active", "idle", "idle in transaction", "other"}
+
+// ConnectionState folds a pg_stat_activity state into one of
+// ConnectionStates: "fastpath function call" is active work, "idle in
+// transaction (aborted)" still holds its transaction open, and the rest
+// ("disabled", no state) is "other".
+func ConnectionState(state string) string {
+	switch state {
+	case "active", "fastpath function call":
+		return "active"
+	case "idle":
+		return "idle"
+	case "idle in transaction", "idle in transaction (aborted)":
+		return "idle in transaction"
+	default:
+		return "other"
+	}
+}
 
 // Cluster reads the cluster-wide statistics through one session.
 func (r *Reader) Cluster(ctx context.Context) (*Cluster, error) {
@@ -232,7 +251,7 @@ func connections(ctx context.Context, conn *pgx.Conn) ([]Connections, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read pg_stat_activity: %w", err)
 	}
-	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Connections, error) {
+	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Connections, error) {
 		var c Connections
 		err := row.Scan(&c.Database, &c.State, &c.Count)
 		return c, err
@@ -240,7 +259,25 @@ func connections(ctx context.Context, conn *pgx.Conn) ([]Connections, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read pg_stat_activity: %w", err)
 	}
-	return out, nil
+	return foldConnections(read), nil
+}
+
+// foldConnections sums the counts per database and folded state, in the
+// order they first appear.
+func foldConnections(in []Connections) []Connections {
+	var out []Connections
+	at := map[[2]string]int{}
+	for _, c := range in {
+		c.State = ConnectionState(c.State)
+		k := [2]string{c.Database, c.State}
+		if i, ok := at[k]; ok {
+			out[i].Count += c.Count
+			continue
+		}
+		at[k] = len(out)
+		out = append(out, c)
+	}
+	return out
 }
 
 // activity reads the longest running queries per database, and the active
@@ -324,7 +361,8 @@ type Statement struct {
 
 // Statements is what pg_stat_statements tells, for every database.
 type Statements struct {
-	// Top are the top statements per database by total and by mean time.
+	// Top are the top statements per database by total and by mean time;
+	// read only when asked for.
 	Top []Statement
 	// Calls is the number of statements run per database, the sum of calls.
 	Calls map[string]int64
@@ -338,9 +376,10 @@ type Statements struct {
 
 // Statements reads pg_stat_statements through a session to database, the one
 // that holds the extension, and the labels of the query ids in ids (those of
-// the running queries). It returns ErrNoStatements when the extension is
-// missing there or the library is not preloaded.
-func (r *Reader) Statements(ctx context.Context, database string, ids []int64) (*Statements, error) {
+// the running queries). With top it also reads the top statements; without,
+// Top stays empty. It returns ErrNoStatements when the extension is missing
+// there or the library is not preloaded.
+func (r *Reader) Statements(ctx context.Context, database string, ids []int64, top bool) (*Statements, error) {
 	conn, err := r.Connect(ctx, database)
 	if err != nil {
 		return nil, err
@@ -353,36 +392,15 @@ func (r *Reader) Statements(ctx context.Context, database string, ids []int64) (
 	if !installed {
 		return nil, fmt.Errorf("%w: no extension in database %s", ErrNoStatements, conn.Config().Database)
 	}
-	top := max(r.TopStatements, 1)
-	rows, err := conn.Query(ctx, `WITH agg AS (
-			SELECT dbid, queryid, min(query) AS query, sum(calls)::bigint AS calls,
-				sum(total_exec_time)::float8 AS total
-			FROM pg_stat_statements WHERE queryid IS NOT NULL GROUP BY dbid, queryid),
-		ranked AS (
-			SELECT *, row_number() OVER (PARTITION BY dbid ORDER BY total DESC) AS by_total,
-				row_number() OVER (PARTITION BY dbid ORDER BY total / greatest(calls, 1) DESC) AS by_mean
-			FROM agg)
-		SELECT d.datname, r.queryid, r.query, r.calls, r.total
-		FROM ranked r JOIN pg_database d ON d.oid = r.dbid
-		WHERE r.by_total <= $1 OR r.by_mean <= $1
-		ORDER BY d.datname, r.total DESC`, top)
-	if err != nil {
-		return nil, statementsErr(err)
-	}
 	s := &Statements{Calls: map[string]int64{}, Texts: map[int64]string{}}
-	all, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Statement, error) {
-		var st Statement
-		err := row.Scan(&st.Database, &st.QueryID, &st.Query, &st.Calls, &st.TotalMs)
-		if st.Calls > 0 {
-			st.MeanMs = st.TotalMs / float64(st.Calls)
+	if top {
+		all, err := r.top(ctx, conn)
+		if err != nil {
+			return nil, err
 		}
-		return st, err
-	})
-	if err != nil {
-		return nil, statementsErr(err)
+		s.Top = labelStatements(all, r.LabelLength)
 	}
-	s.Top = labelStatements(all, r.LabelLength)
-	rows, err = conn.Query(ctx, `SELECT d.datname, sum(s.calls)::bigint FROM pg_stat_statements s
+	rows, err := conn.Query(ctx, `SELECT d.datname, sum(s.calls)::bigint FROM pg_stat_statements s
 		JOIN pg_database d ON d.oid = s.dbid GROUP BY d.datname`)
 	if err != nil {
 		return nil, statementsErr(err)
@@ -427,6 +445,42 @@ func (r *Reader) Statements(ctx context.Context, database string, ids []int64) (
 	return s, nil
 }
 
+// top reads at most TopStatements statements per database: the first half
+// (rounded up) by total time, the rest by mean time, so a slow but rare
+// statement still shows. A statement in both rankings counts once, so the
+// list is never longer than TopStatements.
+func (r *Reader) top(ctx context.Context, conn *pgx.Conn) ([]Statement, error) {
+	n := max(r.TopStatements, 1)
+	byTotal, byMean := n-n/2, n/2
+	rows, err := conn.Query(ctx, `WITH agg AS (
+			SELECT dbid, queryid, min(query) AS query, sum(calls)::bigint AS calls,
+				sum(total_exec_time)::float8 AS total
+			FROM pg_stat_statements WHERE queryid IS NOT NULL GROUP BY dbid, queryid),
+		ranked AS (
+			SELECT *, row_number() OVER (PARTITION BY dbid ORDER BY total DESC) AS by_total,
+				row_number() OVER (PARTITION BY dbid ORDER BY total / greatest(calls, 1) DESC) AS by_mean
+			FROM agg)
+		SELECT d.datname, r.queryid, r.query, r.calls, r.total
+		FROM ranked r JOIN pg_database d ON d.oid = r.dbid
+		WHERE r.by_total <= $1 OR r.by_mean <= $2
+		ORDER BY d.datname, r.total DESC`, byTotal, byMean)
+	if err != nil {
+		return nil, statementsErr(err)
+	}
+	all, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Statement, error) {
+		var st Statement
+		err := row.Scan(&st.Database, &st.QueryID, &st.Query, &st.Calls, &st.TotalMs)
+		if st.Calls > 0 {
+			st.MeanMs = st.TotalMs / float64(st.Calls)
+		}
+		return st, err
+	})
+	if err != nil {
+		return nil, statementsErr(err)
+	}
+	return all, nil
+}
+
 // labelStatements gives each statement its label and leaves out the ones
 // QueryLabel refuses.
 func labelStatements(in []Statement, labelLength int) []Statement {
@@ -455,8 +509,10 @@ func statementsErr(err error) error {
 // Table is one table's total size: heap, indexes and TOAST.
 type Table struct {
 	Database string
-	// Name is schema-qualified unless the schema is public.
-	Name  string
+	// Name is schema-qualified unless the schema is public. A partitioned
+	// table is one Table under the name of its top table.
+	Name string
+	// Bytes is heap, indexes and TOAST, summed over all partitions.
 	Bytes int64
 }
 
@@ -532,12 +588,18 @@ func (r *Reader) walk(ctx context.Context, name string, t *Tables) (bool, error)
 		return false, err
 	}
 	defer closeConn(conn)
-	rows, err := conn.Query(ctx, `SELECT CASE WHEN n.nspname = 'public' THEN c.relname ELSE n.nspname || '.' || c.relname END,
-		pg_total_relation_size(c.oid)
-		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+	// A partition counts toward the top table of its tree: the pie shows one
+	// slice for a partitioned table, and the series count stays at the number
+	// of tables the applications made (qits-observability alone has 30
+	// partitions per source).
+	rows, err := conn.Query(ctx, `SELECT CASE WHEN n.nspname = 'public' THEN t.relname ELSE n.nspname || '.' || t.relname END,
+			sum(pg_total_relation_size(c.oid))::bigint
+		FROM pg_class c
+		JOIN pg_class t ON t.oid = COALESCE(pg_partition_root(c.oid), c.oid)
+		JOIN pg_namespace n ON n.oid = t.relnamespace
 		WHERE c.relkind IN ('r', 'm') AND n.nspname <> 'information_schema'
 			AND n.nspname NOT LIKE 'pg\_%'
-		ORDER BY 1`)
+		GROUP BY 1 ORDER BY 1`)
 	if err != nil {
 		return false, fmt.Errorf("read the table sizes: %w", err)
 	}

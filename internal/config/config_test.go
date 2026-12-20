@@ -10,7 +10,7 @@ func clear(t *testing.T) {
 	for _, n := range []string{
 		"QITS_DOMAIN", "QITS_HTTP_ADDR", "QITS_HTTPS_ADDR", "QITS_INGRESS_TLS_ENABLED", "QITS_INGRESS_AUTH_ENABLED",
 		"QITS_INGRESS_CORS_ENABLED", "QITS_DATABASE_MONITOR_PREFIX", "QITS_DATABASE_STATEMENTS_DATABASE",
-		"QITS_DATABASE_SAMPLE_INTERVAL", "QITS_DATABASE_TABLE_INTERVAL", "QITS_DATABASE_OWNERS_INTERVAL",
+		"QITS_DATABASE_SAMPLE_INTERVAL", "QITS_DATABASE_TABLE_INTERVAL", "QITS_DATABASE_RUNTIME_METRIC_INTERVAL", "QITS_DATABASE_STATEMENT_INTERVAL", "QITS_DATABASE_OWNERS_INTERVAL",
 		"QITS_DATABASE_STATEMENT_TIMEOUT", "QITS_DATABASE_CONNECT_TIMEOUT", "QITS_DATABASE_TOP_QUERIES",
 		"QITS_DATABASE_TOP_STATEMENTS", "QITS_DATABASE_QUERY_LABEL_LENGTH", "QITS_DATABASE_DEPLOYMENTS_URL",
 	} {
@@ -27,7 +27,7 @@ func TestDefaults(t *testing.T) {
 	}
 	if c.Addr != ":8080" || c.TLSAddr != ":443" || !c.IngressTLS || !c.IngressGate || !c.IngressCORS ||
 		c.MonitorPrefix != DefaultMonitorPrefix || c.StatementsDatabase != "" ||
-		c.SampleInterval != 30*time.Second || c.TableInterval != 5*time.Minute || c.OwnersInterval != 5*time.Minute ||
+		c.SampleInterval != time.Minute || c.TableInterval != 5*time.Minute || c.RuntimeMetricInterval != 5*time.Minute || c.StatementInterval != 10*time.Minute || c.OwnersInterval != 5*time.Minute ||
 		c.StatementTimeout != 5*time.Second || c.ConnectTimeout != 5*time.Second ||
 		c.TopQueries != 5 || c.TopStatements != 10 || c.QueryLabelLength != 120 ||
 		c.DeploymentsURL != "https://deployments.qits.example.test" {
@@ -44,6 +44,7 @@ func TestOverrides(t *testing.T) {
 	t.Setenv("QITS_DATABASE_MONITOR_PREFIX", "QITS_RESOURCE_STATS")
 	t.Setenv("QITS_DATABASE_STATEMENTS_DATABASE", "postgres")
 	t.Setenv("QITS_DATABASE_SAMPLE_INTERVAL", "10s")
+	t.Setenv("QITS_DATABASE_RUNTIME_METRIC_INTERVAL", "90s")
 	t.Setenv("QITS_DATABASE_TOP_STATEMENTS", "20")
 	t.Setenv("QITS_DATABASE_DEPLOYMENTS_URL", "http://127.0.0.1:9999/")
 	c, err := Load()
@@ -51,7 +52,7 @@ func TestOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Addr != "127.0.0.1:0" || c.IngressTLS || c.IngressGate || c.IngressCORS || c.MonitorPrefix != "QITS_RESOURCE_STATS" ||
-		c.StatementsDatabase != "postgres" || c.SampleInterval != 10*time.Second || c.TopStatements != 20 ||
+		c.StatementsDatabase != "postgres" || c.SampleInterval != 10*time.Second || c.RuntimeMetricInterval != 90*time.Second || c.TopStatements != 20 ||
 		c.DeploymentsURL != "http://127.0.0.1:9999" {
 		t.Fatalf("overrides = %+v", c)
 	}

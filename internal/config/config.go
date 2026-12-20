@@ -15,6 +15,19 @@ import (
 // connection: <prefix>_URL, <prefix>_USERNAME and <prefix>_PASSWORD.
 const DefaultMonitorPrefix = "QITS_RESOURCE_MONITOR"
 
+// The defaults of the schedules and sizes. README's "Store budget" shows
+// why: with them the table sizes stay in qits-observability's store for more
+// than three table intervals.
+const (
+	DefaultSampleInterval        = time.Minute
+	DefaultTableInterval         = 5 * time.Minute
+	DefaultStatementInterval     = 10 * time.Minute
+	DefaultRuntimeMetricInterval = 5 * time.Minute
+	DefaultTopQueries            = 5
+	DefaultTopStatements         = 10
+	DefaultQueryLabelLength      = 120
+)
+
 // Config holds every setting of the service.
 type Config struct {
 	// Domain is QITS_DOMAIN.
@@ -43,12 +56,21 @@ type Config struct {
 	// finds it while it walks the databases.
 	StatementsDatabase string
 
-	// SampleInterval is how often the cluster metrics are read
-	// (QITS_DATABASE_SAMPLE_INTERVAL, default 30s).
+	// SampleInterval is how often the cluster-wide metrics are read
+	// (QITS_DATABASE_SAMPLE_INTERVAL, default 1m).
 	SampleInterval time.Duration
-	// TableInterval is how often every database is walked for table sizes
+	// TableInterval is how often every database is walked for table sizes,
+	// and the per-database metrics and top statements are read
 	// (QITS_DATABASE_TABLE_INTERVAL, default 5m).
 	TableInterval time.Duration
+	// StatementInterval is how often the top statements are read
+	// (QITS_DATABASE_STATEMENT_INTERVAL, default 10m).
+	StatementInterval time.Duration
+	// RuntimeMetricInterval is how often the service's own runtime metrics
+	// (Go, process, container, HTTP) are exported
+	// (QITS_DATABASE_RUNTIME_METRIC_INTERVAL, default 5m). They share the
+	// store budget with the database metrics.
+	RuntimeMetricInterval time.Duration
 	// OwnersInterval is how often the database-to-application map is read
 	// from qits-deployments (QITS_DATABASE_OWNERS_INTERVAL, default 5m).
 	OwnersInterval time.Duration
@@ -62,8 +84,8 @@ type Config struct {
 	// TopQueries is how many running queries are reported per database
 	// (QITS_DATABASE_TOP_QUERIES, default 5).
 	TopQueries int
-	// TopStatements is how many statements are reported per database, by
-	// total time and again by mean time (QITS_DATABASE_TOP_STATEMENTS,
+	// TopStatements is the most statements reported per database, half by
+	// total time and half by mean time (QITS_DATABASE_TOP_STATEMENTS,
 	// default 10).
 	TopStatements int
 	// QueryLabelLength is the most characters a query label keeps
@@ -99,8 +121,10 @@ func Load() (Config, error) {
 		dst  *time.Duration
 		def  time.Duration
 	}{
-		{"QITS_DATABASE_SAMPLE_INTERVAL", &c.SampleInterval, 30 * time.Second},
-		{"QITS_DATABASE_TABLE_INTERVAL", &c.TableInterval, 5 * time.Minute},
+		{"QITS_DATABASE_SAMPLE_INTERVAL", &c.SampleInterval, DefaultSampleInterval},
+		{"QITS_DATABASE_TABLE_INTERVAL", &c.TableInterval, DefaultTableInterval},
+		{"QITS_DATABASE_STATEMENT_INTERVAL", &c.StatementInterval, DefaultStatementInterval},
+		{"QITS_DATABASE_RUNTIME_METRIC_INTERVAL", &c.RuntimeMetricInterval, DefaultRuntimeMetricInterval},
 		{"QITS_DATABASE_OWNERS_INTERVAL", &c.OwnersInterval, 5 * time.Minute},
 		{"QITS_DATABASE_STATEMENT_TIMEOUT", &c.StatementTimeout, 5 * time.Second},
 		{"QITS_DATABASE_CONNECT_TIMEOUT", &c.ConnectTimeout, 5 * time.Second},
@@ -115,9 +139,9 @@ func Load() (Config, error) {
 		dst  *int
 		def  int
 	}{
-		{"QITS_DATABASE_TOP_QUERIES", &c.TopQueries, 5},
-		{"QITS_DATABASE_TOP_STATEMENTS", &c.TopStatements, 10},
-		{"QITS_DATABASE_QUERY_LABEL_LENGTH", &c.QueryLabelLength, 120},
+		{"QITS_DATABASE_TOP_QUERIES", &c.TopQueries, DefaultTopQueries},
+		{"QITS_DATABASE_TOP_STATEMENTS", &c.TopStatements, DefaultTopStatements},
+		{"QITS_DATABASE_QUERY_LABEL_LENGTH", &c.QueryLabelLength, DefaultQueryLabelLength},
 	}
 	for _, i := range ints {
 		if *i.dst, err = positive(i.name, i.def); err != nil {

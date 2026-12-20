@@ -16,6 +16,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -94,10 +95,20 @@ func New(ctx context.Context, opts Options) (*Sender, error) {
 	}, nil
 }
 
-// Resource turns resource attributes into their OTLP form.
+// SourceAttributes are the only resource attributes sent: the ones
+// qits-observability reads to choose the source (telemetry.KeyFor there).
+// It stores the resource attributes with every point and counts their bytes
+// against the source's 5 MiB, so the rest (version, instance, SDK) would
+// cost about 700 bytes per point, more than the point itself.
+var SourceAttributes = []string{"service.name", "qits.repository.id", "qits.workspace.id"}
+
+// Resource turns the source attributes among attrs into their OTLP form.
 func Resource(attrs []attribute.KeyValue) *resourcepb.Resource {
 	out := &resourcepb.Resource{}
 	for _, kv := range attrs {
+		if !slices.Contains(SourceAttributes, string(kv.Key)) {
+			continue
+		}
 		out.Attributes = append(out.Attributes, &commonpb.KeyValue{Key: string(kv.Key), Value: anyValue(kv.Value)})
 	}
 	return out

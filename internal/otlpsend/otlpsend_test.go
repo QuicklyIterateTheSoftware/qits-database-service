@@ -48,15 +48,19 @@ func TestBuildCarriesMetadataAndKinds(t *testing.T) {
 
 	req := Build(Resource([]attribute.KeyValue{
 		attribute.String("service.name", "qits-database-service"),
-		attribute.Bool("b", true), attribute.Int64("i", 3), attribute.Float64("f", 1.5),
-		attribute.StringSlice("s", []string{"x"}),
+		attribute.String("service.version", "abc"), attribute.String("telemetry.sdk.language", "go"),
+		attribute.String("qits.workspace.id", "w1"),
 	}), []metrics.Metric{tableSize(), sum, ratio}, now)
 
+	// Only the attributes that choose the source are sent.
 	rm := req.ResourceMetrics[0]
-	if len(rm.Resource.Attributes) != 5 || rm.Resource.Attributes[0].Value.GetStringValue() != "qits-database-service" ||
-		!rm.Resource.Attributes[1].Value.GetBoolValue() || rm.Resource.Attributes[2].Value.GetIntValue() != 3 ||
-		rm.Resource.Attributes[3].Value.GetDoubleValue() != 1.5 || rm.Resource.Attributes[4].Value.GetStringValue() == "" {
+	if len(rm.Resource.Attributes) != 2 || rm.Resource.Attributes[0].Value.GetStringValue() != "qits-database-service" ||
+		rm.Resource.Attributes[1].Key != "qits.workspace.id" {
 		t.Fatalf("resource = %v", rm.Resource)
+	}
+	if !anyValue(attribute.BoolValue(true)).GetBoolValue() || anyValue(attribute.Int64Value(3)).GetIntValue() != 3 ||
+		anyValue(attribute.Float64Value(1.5)).GetDoubleValue() != 1.5 || anyValue(attribute.StringSliceValue([]string{"x"})).GetStringValue() == "" {
+		t.Fatal("attribute values")
 	}
 	sm := rm.ScopeMetrics[0]
 	if sm.Scope.Name != ScopeName || len(sm.Metrics) != 3 {
