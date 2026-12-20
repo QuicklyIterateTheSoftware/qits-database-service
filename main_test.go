@@ -43,6 +43,9 @@ func TestRunServesHealthAndSends(t *testing.T) {
 		}
 	}))
 	defer otel.Close()
+	// Start Postgres before env blanks QITS_DOMAIN: with no cached binaries,
+	// as on CI, pgtest needs it to download them.
+	dsn := testkit.Postgres(t)
 	env(t, otel.URL)
 	idp := testkit.NewIdp(t)
 	t.Setenv("QITS_RESOURCE_IDP_URL", idp.URL)
@@ -56,7 +59,6 @@ func TestRunServesHealthAndSends(t *testing.T) {
 	}))
 	defer deployments.Close()
 	t.Setenv("QITS_DATABASE_DEPLOYMENTS_URL", deployments.URL)
-	dsn := testkit.Postgres(t)
 	port := dsn[strings.LastIndex(dsn, ":")+1 : strings.LastIndex(dsn, "/")]
 	t.Setenv("QITS_RESOURCE_MONITOR_URL", "jdbc:postgresql://127.0.0.1:"+port+"/postgres?sslmode=disable")
 
