@@ -1,0 +1,72 @@
+# The API of qits-database-service. contracts.CheckOpenAPI holds it to the routes; the release
+# publishes it as @apidocs/qits-database.
+openapi: 3.1.0
+info:
+  title: qits-database
+  version: "1"
+  description: >-
+    Reads the platform Postgres's own statistics with a pg_monitor role and sends them as metrics
+    to qits-observability. The metrics themselves are read from qits-observability; this API tells
+    only what the last samples found.
+paths:
+  /database/api/status:
+    get:
+      operationId: getDatabaseStatus
+      summary: What the last samples of Postgres found
+      tags: [Status]
+      security:
+        - bearer: []
+      responses:
+        "200":
+          description: The current status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DatabaseStatus"
+        "401":
+          description: No valid bearer.
+        "403":
+          description: The bearer has none of qits:admin, qits:agent and qits:system.
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+  schemas:
+    DatabaseStatus:
+      type: object
+      required: [up, serverVersion, lastSampleAt, lastTableSampleAt, databases, tables, statementsAvailable,
+        statementsDatabase, ownersAvailable, lastError]
+      properties:
+        up:
+          type: boolean
+          description: Whether the last sample reached Postgres.
+        serverVersion:
+          type: string
+          description: Postgres's server_version; empty before the first sample.
+        lastSampleAt:
+          type: [string, "null"]
+          format: date-time
+          description: When the last successful cluster sample ended.
+        lastTableSampleAt:
+          type: [string, "null"]
+          format: date-time
+          description: When the last walk over every database ended.
+        databases:
+          type: integer
+          description: Databases the last walk read.
+        tables:
+          type: integer
+          description: Tables the last walk measured; the series limit of qits.db.table.size.
+        statementsAvailable:
+          type: boolean
+          description: Whether pg_stat_statements could be read.
+        statementsDatabase:
+          type: string
+          description: The database pg_stat_statements is read from.
+        ownersAvailable:
+          type: boolean
+          description: Whether the database owners could be read from qits-deployments.
+        lastError:
+          type: string
+          description: The last failure to read Postgres or to send the metrics; empty when both worked.

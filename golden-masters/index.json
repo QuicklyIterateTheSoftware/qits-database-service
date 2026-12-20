@@ -1,0 +1,62 @@
+{
+  "formatVersion": 1,
+  "provider": "qits-database",
+  "publishesRecorded": false,
+  "states": [
+    {
+      "name": "the database is reachable",
+      "slug": "the-database-is-reachable",
+      "params": {
+        "authorization": "Bearer contract-qits-agent"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getDatabaseStatus",
+          "method": "GET",
+          "path": "/database/api/status",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "the-database-is-reachable/getDatabaseStatus.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.lastSampleAt",
+              "$.lastTableSampleAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "the database is unreachable",
+      "slug": "the-database-is-unreachable",
+      "params": {
+        "authorization": "Bearer contract-qits-agent"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getDatabaseStatus",
+          "method": "GET",
+          "path": "/database/api/status",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "the-database-is-unreachable/getDatabaseStatus.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    }
+  ]
+}

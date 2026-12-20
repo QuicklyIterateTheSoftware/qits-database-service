@@ -1,0 +1,12 @@
+{
+  "up": true,
+  "serverVersion": "18.4",
+  "lastSampleAt": "2026-01-01T00:00:00Z",
+  "lastTableSampleAt": "2026-01-01T00:00:00Z",
+  "databases": 12,
+  "tables": 340,
+  "statementsAvailable": true,
+  "statementsDatabase": "postgres",
+  "ownersAvailable": true,
+  "lastError": ""
+}

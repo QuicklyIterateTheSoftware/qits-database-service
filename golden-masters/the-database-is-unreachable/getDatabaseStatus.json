@@ -1,0 +1,12 @@
+{
+  "up": false,
+  "serverVersion": "",
+  "lastSampleAt": null,
+  "lastTableSampleAt": null,
+  "databases": 0,
+  "tables": 0,
+  "statementsAvailable": false,
+  "statementsDatabase": "",
+  "ownersAvailable": false,
+  "lastError": "connect to postgres: dial tcp: connect: connection refused"
+}

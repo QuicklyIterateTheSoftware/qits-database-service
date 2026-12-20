@@ -1,0 +1,84 @@
+{
+  "consumer": {
+    "name": "qits-database-service"
+  },
+  "interactions": [
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-observability-goservice",
+            "operationId": "exportMetrics"
+          },
+          "qits-trigger": {
+            "app": "qits-database-service",
+            "kind": "schedule",
+            "schedule": "every sample and table interval"
+          }
+        }
+      },
+      "description": "every sample and table interval: exportMetrics",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "an empty telemetry buffer",
+          "params": {
+            "authorization": "Bearer qits_tok_contract-telemetry",
+            "source": "_service/qits-example",
+            "traceId": "6a1f0c2b9d8e47f3a5b4c3d2e1f00a01"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": "CooCEocCChcKFXFpdHMtZGF0YWJhc2Utc2VydmljZRLrAQoScWl0cy5kYi50YWJsZS5zaXplGgJCeWITCgpxaXRzLmNoYXJ0EgUKA3BpZWIlChFxaXRzLmNoYXJ0LmxldmVscxIQCg5kYXRhYmFzZSx0YWJsZWIYChFxaXRzLnNlcmllcy1saW1pdBIDCgExYhgKD3FpdHMuc2VyaWVzLXR0bBIFCgMxNW0qYQpfGQAA+u1RcoYYOh0KC2FwcGxpY2F0aW9uEg4KDHFpdHMtZXhhbXBsZToaCghkYXRhYmFzZRIOCgxxaXRzX2V4YW1wbGU6EAoFdGFibGUSBwoFaXRlbXMxACAAAAAAAAA=",
+          "contentType": "application/x-protobuf",
+          "encoded": "base64"
+        },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer qits_tok_contract-telemetry"
+          ],
+          "Content-Type": [
+            "application/x-protobuf"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          }
+        },
+        "method": "POST",
+        "path": "/observability/api/otel/v1/metrics"
+      },
+      "response": {
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    }
+  ],
+  "metadata": {
+    "pactSpecification": {
+      "version": "4.0"
+    }
+  },
+  "provider": {
+    "name": "qits-observability-goservice"
+  }
+}

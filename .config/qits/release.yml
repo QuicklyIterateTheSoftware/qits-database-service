@@ -1,0 +1,20 @@
+# How this repository releases: the packaged go-service recipe. QA vets and tests every module and
+# builds the image; a release pushes the image with its SBOM.
+archetype: go-service
+
+artifacts:
+  - { type: docker, name: qits/qits-database-service, sbom: .sbom/sbom.json }
+  - { type: docs, name: "@apidocs/qits-database", path: docs/openapi.yml }
+
+contracts:
+  application: qits-database
+  golden-masters: { from: golden-masters/, packages: [maven, npm, go] }
+  pacts:
+    # internal/owners.HTTPSource.Owners: the database claims, for the `application` label.
+    qits-deployments-service: { packages: [maven] }
+    # internal/otlpsend.Sender.Send: the database metrics with their declared metadata (qits-4268).
+    qits-observability-goservice: { packages: [maven] }
+    # auth: the bearer every call carries, and the checks of the status API's callers.
+    qits-idp-service: { packages: [maven] }
+    # tlscert: the public certificate of `tls: wildcard`.
+    qits-certificates-service: { packages: [maven] }

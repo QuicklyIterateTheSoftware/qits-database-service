@@ -1,0 +1,108 @@
+{
+  "consumer": {
+    "name": "qits-database-service"
+  },
+  "interactions": [
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-deployments-service",
+            "operationId": "listDatabaseClaims"
+          },
+          "qits-trigger": {
+            "app": "qits-database-service",
+            "kind": "schedule",
+            "schedule": "every owners interval"
+          }
+        }
+      },
+      "description": "every owners interval: listDatabaseClaims",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "an application holding a database",
+          "params": {
+            "application": "contract-app-00000001",
+            "environmentName": "contract-00000001",
+            "resource": "db"
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "path": "/deployments/api/claims/databases"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "claims": [
+              {
+                "applicationName": "contract-app-00000001",
+                "database": "qits_contract_app_00000001"
+              }
+            ]
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.claims": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type",
+                  "min": 1
+                }
+              ]
+            },
+            "$.claims[*].applicationName": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.claims[*].database": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    }
+  ],
+  "metadata": {
+    "pactSpecification": {
+      "version": "4.0"
+    }
+  },
+  "provider": {
+    "name": "qits-deployments-service"
+  }
+}

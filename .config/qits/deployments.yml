@@ -1,0 +1,27 @@
+# How qits-deployments deploys qits-database-service (qits-4268).
+#
+# Reads the platform Postgres's own statistics with a pg_monitor role and sends them as metrics to
+# qits-observability. It needs no database of its own.
+
+host: database
+routes: /database
+exposure: private
+
+health_path: /database/q/health/ready
+api-docs: /database/q/openapi
+
+tls: wildcard
+ingress: direct
+certificate_reload: memory
+
+update_order: start-first
+
+# A Go service with one Postgres session at a time and small batches; 128m leaves headroom.
+memory: 128m
+
+# postgresql-monitor:monitor: a role with pg_monitor on the public Postgres, injected as
+# QITS_RESOURCE_MONITOR_URL, _USERNAME and _PASSWORD (internal/config DefaultMonitorPrefix). Its URL
+# names the database `postgres`, where provisioning creates pg_stat_statements; the service connects
+# to every other database with the same credentials.
+# idp:client: the service's own bearer, for qits-deployments' database claims and the export.
+resources: postgresql-monitor:monitor, idp:client

@@ -1,20 +1,53 @@
-# This repository
+# qits-database-service
 
-> Replace this file with a description of what this component is and does.
+Reads the platform Postgres's own statistics and sends them as OTel metrics to qits-observability
+(qits-4268). It has no UI; the landing app's observability section shows the metrics.
 
-This is a **component repository** of a qits project. It was created blank and attached to its
-project's wrapper repository as a submodule, at `components/<component>/<repository>` — the
-directory says which component it belongs to, and its name tells a reader the role it plays
-(`-service`, `-daemon`, `-frontend`, `-app`, `-cli`, `-oci`, `-javalib`/`-jslib`). The name decides
-nothing: what kind of component it is is stated in `.config/qits/repository.yml`
-(`repository: { archetype: DAEMON }`) or when it is created.
+## How it works
 
-The wrapper is the project: a repository that is not one of its `.gitmodules` entries is not part of
-the project, and reconciling the wrapper is what puts a stray one back.
+- It connects with a role that has `pg_monitor` (`resources: postgresql-monitor:monitor`), never the
+  superuser. Every session is read-only, has a 5 s statement timeout and is closed after use; one
+  session at a time is open per database.
+- Every 30 s (`QITS_DATABASE_SAMPLE_INTERVAL`) it reads the cluster through the `postgres` database:
+  database sizes, WAL size and `pg_stat_wal`, connections per database and state against
+  `max_connections`, the longest running and the blocked queries, the top statements of
+  `pg_stat_statements`, transactions, cache hit ratio, temp files, deadlocks and checkpoints.
+- Every 5 min (`QITS_DATABASE_TABLE_INTERVAL`) it walks every database for one size per table
+  (`qits.db.table.size`, `pg_largeobject` included where it holds objects) and the dead tuples.
+- Each series is labelled `application`: the app whose `resources:` line claims the database, read
+  from qits-deployments (`GET /deployments/api/claims/databases`) every 5 min; `-` when unknown.
+- It builds the OTLP request itself, because the Go SDK cannot set `Metric.metadata`, where each
+  metric declares `qits.series-limit` and `qits.series-ttl` (3 intervals). `qits.db.table.size` also
+  declares `qits.chart=pie` and `qits.chart.levels=database,table`. The address, resource and bearer
+  are those of `qits-integrations-golib/telemetry`.
+- Query texts become labels only after normalising (literals become `?`, at most 120 characters).
+  A text with the word `password`, and any CREATE or ALTER of a ROLE or USER, is left out; the value
+  after `PASSWORD` is redacted in any case.
+- When Postgres is down it sends `qits.db.up 0` and keeps trying; its health stays up.
+- When `pg_stat_statements` is missing it logs one warning and leaves those metrics out.
 
-## Files
+## API
 
-- `.config/qits/repository.yml` — this repository's qits configuration: its actions and bootstrap
-  chain. It is read in-container per workspace from your branch's checkout, so editing it is an
-  ordinary commit.
-- `.gitignore` — build output and local state, per language. Add yours as the component grows.
+- `GET /database/api/status` (qits:admin, qits:agent, qits:system): what the last samples found.
+- `/database/q/health/*`, `/database/q/openapi`.
+
+## Metrics
+
+All names are under `qits.db.`: `up`, `database.size`, `wal.size`, `wal.records`, `wal.fpi`,
+`wal.bytes`, `wal.buffers_full`, `connections`, `connections.max`, `queries.running`,
+`queries.blocked`, `query.duration`, `queries`, `statement.calls`, `statement.time.total`,
+`statement.time.mean`, `transactions`, `cache.hit_ratio`, `temp.files`, `temp.bytes`, `deadlocks`,
+`dead_tuples`, `checkpoints`, `checkpoint.write_time`, `checkpoint.sync_time`,
+`checkpoint.buffers_written`, `table.size`.
+
+## Build and test
+
+```bash
+go vet ./...
+go test -race ./...
+```
+
+The tests start an embedded Postgres (`qits-integrations-golib/pgtest`) and restart it once with
+`pg_stat_statements` preloaded. The contract tests link libpact_ffi; on a workstation point
+`CGO_LDFLAGS=-L<dir>` and `LD_LIBRARY_PATH=<dir>` at it. `QITS_GOLDEN_UPDATE=true` rewrites the golden
+masters and pacts.
