@@ -11,7 +11,7 @@ contracts:
   golden-masters: { from: golden-masters/, packages: [maven, npm, go] }
   pacts:
     # internal/owners.HTTPSource.Owners: the database claims, for the `application` label.
-    qits-deployments-service: { packages: [maven] }
+    qits-deployments-goservice: { packages: [maven] }
     # internal/otlpsend.Sender.Send: the database metrics with their declared metadata (qits-4268).
     qits-observability-goservice: { packages: [maven] }
     # auth: the bearer every call carries, and the checks of the status API's callers.

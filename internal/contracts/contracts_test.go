@@ -27,7 +27,7 @@ import (
 	"qits.wohlben.eu/qits-database-service/internal/otlpsend"
 	"qits.wohlben.eu/qits-database-service/internal/owners"
 	"qits.wohlben.eu/qits-database-service/internal/testkit"
-	deploymentsgoldenmasters "qits.wohlben.eu/qits-deployments-golden-masters"
+	deploymentsgoldenmasters "qits.wohlben.eu/qits-deployments-goservice-golden-masters"
 	idpgoldenmasters "qits.wohlben.eu/qits-idp-golden-masters"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/contracts"
@@ -140,7 +140,7 @@ func ownPacts(t *testing.T) []contracts.ConsumerPact {
 		},
 	})
 
-	deployments := contracts.MustReadGoldenMasters(t, deploymentsgoldenmasters.FS, "qits-deployments-service")
+	deployments := contracts.MustReadGoldenMasters(t, deploymentsgoldenmasters.FS, "qits-deployments-goservice")
 	claimsPact := deployments.Pact(t, decl.Repository, nil, contracts.GoldenRow{
 		Trigger:     contracts.OnSchedule("every owners interval"),
 		State:       "an application holding a database",
