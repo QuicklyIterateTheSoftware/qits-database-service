@@ -30,7 +30,8 @@ var (
 //   - does not start with SELECT, INSERT, UPDATE, DELETE, WITH, MERGE, TABLE
 //     or VALUES, after white space, "(" and comments;
 //   - holds the word PASSWORD, or CREATE or ALTER of a ROLE or USER;
-//   - holds a single quote, or a $ not followed by a digit.
+//   - holds a single quote, a carriage return, a ";", or a $ not followed
+//     by a digit.
 //
 // Postgres leaves a few literals unnormalised, and the last rule keeps them
 // out without parsing SQL. Runs of white space become one space, and the
@@ -38,15 +39,16 @@ var (
 func QueryLabel(text string, limit int) (string, bool) {
 	if !dataStatements[strings.ToUpper(firstKeyword(text))] ||
 		passwordWord.MatchString(text) || roleStatement.MatchString(text) ||
-		strings.ContainsRune(text, '\'') || bareDollar.MatchString(text) {
+		strings.ContainsAny(text, "'\r;") || bareDollar.MatchString(text) {
 		return "", false
 	}
 	return shorten(strings.Join(strings.Fields(text), " "), limit), true
 }
 
 // firstKeyword returns the leading ASCII letters of text after white space,
-// "(", "--" comments and "/* */" comments (which Postgres lets nest). It
-// returns "" when a comment is not closed or no letter follows.
+// "(", "--" comments (which end at the first line feed or carriage return)
+// and "/* */" comments (which Postgres lets nest). It returns "" when a
+// comment is not closed or no letter follows.
 func firstKeyword(text string) string {
 	s := text
 	for {
@@ -56,7 +58,7 @@ func firstKeyword(text string) string {
 		case s[0] == ' ' || s[0] == '\t' || s[0] == '\n' || s[0] == '\r' || s[0] == '\f' || s[0] == '(':
 			s = s[1:]
 		case strings.HasPrefix(s, "--"):
-			end := strings.IndexByte(s, '\n')
+			end := strings.IndexAny(s, "\n\r")
 			if end < 0 {
 				return ""
 			}

@@ -29,6 +29,10 @@ func TestQueryLabelRefusesCredentials(t *testing.T) {
 		"-- note",
 		"-- note\n",
 		"(",
+		"SELECT 1; DROP TABLE t",
+		"SELECT $1;",
+		"SELECT\r\n$1",
+		"-- note\rSELECT $1",
 		"123",
 		"",
 		"   ",
@@ -87,5 +91,17 @@ func TestLabelStatementsDropsCredentials(t *testing.T) {
 	}, 0)
 	if len(st) != 1 || st[0].Query != "SELECT $1" {
 		t.Fatalf("statements = %+v", st)
+	}
+}
+
+func TestFirstKeywordEndsLineCommentAtCarriageReturn(t *testing.T) {
+	if got := firstKeyword("-- note\rSELECT $1"); got != "SELECT" {
+		t.Fatalf("firstKeyword = %q, want SELECT", got)
+	}
+	if got := firstKeyword("-- note\r\n-- more\nUPDATE t"); got != "UPDATE" {
+		t.Fatalf("firstKeyword = %q, want UPDATE", got)
+	}
+	if got := firstKeyword("-- SELECT\rCOPY t"); got != "COPY" {
+		t.Fatalf("firstKeyword = %q, want COPY", got)
 	}
 }
