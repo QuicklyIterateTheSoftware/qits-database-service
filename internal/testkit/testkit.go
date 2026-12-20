@@ -91,6 +91,12 @@ func prepare(dsn string) (string, error) {
 			conn.Close(ctx)
 			return "", err
 		}
+		// As the platform image does: utility statements (CREATE DATABASE
+		// and the like) stay out of pg_stat_statements.
+		if _, err := conn.Exec(ctx, "ALTER SYSTEM SET pg_stat_statements.track_utility = off"); err != nil {
+			conn.Close(ctx)
+			return "", err
+		}
 		if _, err := conn.Exec(ctx, "ALTER SYSTEM SET track_io_timing = on"); err != nil {
 			conn.Close(ctx)
 			return "", err
