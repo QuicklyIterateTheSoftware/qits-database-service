@@ -11,6 +11,11 @@ func TestQueryLabelRefusesCredentials(t *testing.T) {
 		"DO $$ BEGIN CREATE ROLE x; END $$",
 		"SELECT password FROM accounts",
 		"SELECT pg_sleep($1) AS \"Password\"",
+		"SELECT 'kept literal'",
+		"SET search_path = 'x'",
+		"SELECT $$kept$$",
+		"SELECT $tag$kept$tag$",
+		"SELECT $_$x$_$",
 		"",
 		"   ",
 	}
@@ -29,6 +34,7 @@ func TestQueryLabelKeepsPostgresText(t *testing.T) {
 	}{
 		{"SELECT *\n  FROM t WHERE id = $1", 0, "SELECT * FROM t WHERE id = $1"},
 		{"SELECT passwords_count FROM stats", 0, "SELECT passwords_count FROM stats"},
+		{"SELECT $1, $2 FROM t WHERE a = $10", 0, "SELECT $1, $2 FROM t WHERE a = $10"},
 		{"CREATE TABLE users (id int)", 0, "CREATE TABLE users (id int)"},
 		{"SELECT abcdefghij", 10, "SELECT ab…"},
 		{"SELECT abcdefghij", 1, "…"},
