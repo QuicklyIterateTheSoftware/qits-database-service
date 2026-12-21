@@ -5,6 +5,14 @@
 // it without shared_preload_libraries, so Postgres sets the library with
 // ALTER SYSTEM and restarts the server once per test package with its own
 // pg_ctl, which keeps pgtest's start options.
+//
+// That restart, and the fixed names the tests use (the databases shop and
+// e2e, the roles leaky and qits_monitor), need a server no other process
+// uses. pgtest shares one server between every test process with the same
+// TMPDIR, and uses QITS_PGTEST_DSN's server when that is set; so Main gives
+// each test process a TMPDIR of its own and unsets QITS_PGTEST_DSN, and every
+// package of this repository runs on a private server, as with a pgtest that
+// starts one server per process. Tests of one package still share theirs.
 package testkit
 
 import (
@@ -24,8 +32,24 @@ import (
 	"qits.wohlben.eu/qits-integrations-golib/pgtest"
 )
 
-// Main runs the package's tests with pgtest's Postgres.
-func Main(m *testing.M) { os.Exit(pgtest.Run(m)) }
+// Main runs the package's tests with a pgtest Postgres of the process's own.
+func Main(m *testing.M) { os.Exit(run(m)) }
+
+func run(m *testing.M) int {
+	// pgtest reads both when it first starts its server, after this.
+	os.Unsetenv("QITS_PGTEST_DSN")
+	dir, err := os.MkdirTemp("", "qits-database-testkit-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "testkit:", err)
+		return 1
+	}
+	defer os.RemoveAll(dir)
+	if err := os.Setenv("TMPDIR", dir); err != nil {
+		fmt.Fprintln(os.Stderr, "testkit:", err)
+		return 1
+	}
+	return pgtest.Run(m)
+}
 
 // MonitorUser and MonitorPassword are the monitoring role's credentials.
 const (
