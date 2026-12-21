@@ -44,7 +44,15 @@ var (
 // monitoring role in place.
 func Postgres(t testing.TB) string {
 	t.Helper()
-	dsn := pgtest.DSN(t)
+	// pg_stat_statements is created in, and the tests read it from, the
+	// database postgres: name it, rather than whichever database pgtest's DSN
+	// carries.
+	u, err := url.Parse(pgtest.DSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Path = "/postgres"
+	dsn := u.String()
 	once.Do(func() { superDSN, setupErr = prepare(dsn) })
 	if setupErr != nil {
 		t.Fatalf("testkit: %v", setupErr)
