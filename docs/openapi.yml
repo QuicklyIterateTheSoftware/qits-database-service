@@ -15,7 +15,7 @@ paths:
       summary: What the last samples of Postgres found
       tags: [Status]
       security:
-        - bearer: []
+        - bearer: [qits:admin, qits:agent]
       responses:
         "200":
           description: The current status.

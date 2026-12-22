@@ -3,6 +3,7 @@
 //
 //   - TestOpenAPI: docs/openapi.yml against the routes;
 //   - TestGoldenMasters: golden-masters/ replayed against the status API;
+//   - TestRoles: the roles the document names against the status API;
 //   - TestOwnPacts: the pacts in pacts/ for qits-deployments-service,
 //     qits-observability-goservice, qits-idp-service and
 //     qits-certificates-service;
@@ -17,6 +18,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -40,6 +42,11 @@ const (
 	stateUnreachable = "the database is unreachable"
 )
 
+func TestMain(m *testing.M) {
+	contracts.RoleFindingsFail = true
+	os.Exit(m.Run())
+}
+
 func handler(c *collector.Collector, idp *testkit.Idp) api.Handler {
 	return api.Handler{Status: c.Status, Validator: &auth.Validator{IdpURL: idp.URL}}
 }
@@ -58,24 +65,42 @@ func TestGoldenMasters(t *testing.T) {
 	contracts.CheckGoldenMasters(t, contracts.GoldenOptions{
 		BaseURL:        srv.URL,
 		VolatileParams: []string{"authorization"},
-		Setup: func(t *testing.T, state string) map[string]any {
-			now := time.Now().UTC()
-			switch state {
-			case stateReachable:
-				c.SetStatus(collector.Status{
-					Up: true, ServerVersion: "18.4", LastSampleAt: &now, LastTableSampleAt: &now,
-					Databases: 12, Tables: 340, StatementsAvailable: true, StatementsDatabase: "postgres", OwnersAvailable: true,
-				})
-			case stateUnreachable:
-				c.SetStatus(collector.Status{
-					LastError: "connect to postgres: dial tcp: connect: connection refused",
-				})
-			default:
-				t.Fatalf("unknown state %q", state)
-			}
-			return map[string]any{"authorization": "Bearer " + idp.Mint(t, []string{auth.RoleAgent}, "contract-qits-agent")}
+		Setup:          setUp(c, idp),
+	})
+}
+
+func TestRoles(t *testing.T) {
+	idp := testkit.NewIdp(t)
+	c := collector.New(collector.Options{})
+	srv := httptest.NewServer(api.New(handler(c, idp)))
+	defer srv.Close()
+	contracts.CheckRoles(t, contracts.RolesOptions{
+		Golden: contracts.GoldenOptions{BaseURL: srv.URL, Setup: setUp(c, idp)},
+		Authorization: func(t *testing.T, roles ...string) string {
+			return "Bearer " + idp.Mint(t, roles, "contract-caller")
 		},
 	})
+}
+
+// setUp puts c into a recorded state.
+func setUp(c *collector.Collector, idp *testkit.Idp) func(*testing.T, string) map[string]any {
+	return func(t *testing.T, state string) map[string]any {
+		now := time.Now().UTC()
+		switch state {
+		case stateReachable:
+			c.SetStatus(collector.Status{
+				Up: true, ServerVersion: "18.4", LastSampleAt: &now, LastTableSampleAt: &now,
+				Databases: 12, Tables: 340, StatementsAvailable: true, StatementsDatabase: "postgres", OwnersAvailable: true,
+			})
+		case stateUnreachable:
+			c.SetStatus(collector.Status{
+				LastError: "connect to postgres: dial tcp: connect: connection refused",
+			})
+		default:
+			t.Fatalf("unknown state %q", state)
+		}
+		return map[string]any{"authorization": "Bearer " + idp.Mint(t, []string{auth.RoleAgent}, "contract-qits-agent")}
+	}
 }
 
 // headerTransport sends the Authorization a recording names; the service's
