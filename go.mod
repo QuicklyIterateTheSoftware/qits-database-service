@@ -10,7 +10,7 @@ require (
 	go.opentelemetry.io/proto/otlp v1.11.0
 	google.golang.org/protobuf v1.36.12
 	qits.wohlben.eu/qits-certificates-golden-masters v0.20261223.204742
-	qits.wohlben.eu/qits-deployments-goservice-golden-masters v0.20261223.212454
+	qits.wohlben.eu/qits-deployments-goservice-golden-masters v0.20261223.221353
 	qits.wohlben.eu/qits-idp-golden-masters v0.20261219.212634
 	qits.wohlben.eu/qits-integrations-golib v0.20261223.214519
 	qits.wohlben.eu/qits-observability-golden-masters v0.20261223.104112
