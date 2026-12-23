@@ -102,9 +102,14 @@ What made it fit:
 ## Build and test
 
 ```bash
+go run qits.wohlben.eu/qits-integrations-golib/openapigen generate   # after a change in docs/openapi.yml
 go vet ./...
 go test -race ./...
 ```
+
+`docs/openapi.yml` is the source of the API: `internal/apigen` is generated from it and committed with
+it (qits-4859). The release refuses stale code, and any route registered by hand that
+`openapigen.yaml` does not name with a reason.
 
 The tests start an embedded Postgres (`qits-integrations-golib/pgtest`) and restart it once with
 `pg_stat_statements` preloaded. The contract tests link libpact_ffi; on a workstation point

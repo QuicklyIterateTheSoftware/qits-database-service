@@ -6,11 +6,15 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 
 	"qits.wohlben.eu/qits-database-service/docs"
+	"qits.wohlben.eu/qits-database-service/internal/apigen"
 	"qits.wohlben.eu/qits-database-service/internal/collector"
+	"qits.wohlben.eu/qits-integrations-golib/apicall"
 	"qits.wohlben.eu/qits-integrations-golib/apidocs"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/cors"
@@ -52,11 +56,26 @@ func New(h Handler) http.Handler {
 
 // RegisterDocumented registers the routes docs/openapi.yml documents.
 func (h Handler) RegisterDocumented(mux Mux) {
-	mux.Handle("GET /database/api/status", h.Validator.Middleware(auth.RoleAdmin, auth.RoleAgent)(http.HandlerFunc(h.status)))
+	gate := apicall.Roles(h.Validator.Middleware, map[apicall.Operation][]string{
+		apigen.OpGetDatabaseStatus: {auth.RoleAdmin, auth.RoleAgent},
+	})
+	apigen.RegisterStatus(mux, h, gate, failed)
 }
 
-func (h Handler) status(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, h.Status())
+// failed is the body of a 500: an answer that could not be written.
+func failed(r *http.Request, err error) any {
+	slog.ErrorContext(r.Context(), "a request failed", "path", r.URL.Path, "error", err)
+	return map[string]string{"message": "internal error"}
+}
+
+// GetDatabaseStatus is what the last samples found.
+func (h Handler) GetDatabaseStatus(context.Context, apigen.GetDatabaseStatusCall) (apigen.GetDatabaseStatusAnswer, error) {
+	s := h.Status()
+	return apigen.GetDatabaseStatus200(apigen.DatabaseStatus{
+		Up: s.Up, ServerVersion: s.ServerVersion, LastSampleAt: s.LastSampleAt, LastTableSampleAt: s.LastTableSampleAt,
+		Databases: int64(s.Databases), Tables: int64(s.Tables), StatementsAvailable: s.StatementsAvailable,
+		StatementsDatabase: s.StatementsDatabase, OwnersAvailable: s.OwnersAvailable, LastError: s.LastError,
+	}), nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

@@ -126,26 +126,26 @@ func every(ctx context.Context, interval time.Duration, fn func(context.Context)
 // Status is what the last samples found, for the status API.
 type Status struct {
 	// Up tells whether the last sample reached Postgres.
-	Up bool `json:"up"`
+	Up bool
 	// ServerVersion is Postgres's server_version.
-	ServerVersion string `json:"serverVersion"`
+	ServerVersion string
 	// LastSampleAt and LastTableSampleAt are when the last successful
 	// samples ended; null before the first.
-	LastSampleAt      *time.Time `json:"lastSampleAt"`
-	LastTableSampleAt *time.Time `json:"lastTableSampleAt"`
+	LastSampleAt      *time.Time
+	LastTableSampleAt *time.Time
 	// Databases and Tables are the counts of the last table walk.
-	Databases int `json:"databases"`
-	Tables    int `json:"tables"`
+	Databases int
+	Tables    int
 	// StatementsAvailable tells whether pg_stat_statements could be read.
-	StatementsAvailable bool `json:"statementsAvailable"`
+	StatementsAvailable bool
 	// StatementsDatabase is the database it is read from.
-	StatementsDatabase string `json:"statementsDatabase"`
+	StatementsDatabase string
 	// OwnersAvailable tells whether the database owners could be read from
 	// qits-deployments.
-	OwnersAvailable bool `json:"ownersAvailable"`
+	OwnersAvailable bool
 	// LastError is the last failure to read Postgres or to send; empty
 	// when the last sample and send worked.
-	LastError string `json:"lastError"`
+	LastError string
 }
 
 // Status is a copy of the current status.

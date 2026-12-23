@@ -1,5 +1,6 @@
-# The API of qits-database-service. contracts.CheckOpenAPI holds it to the routes; the release
-# publishes it as @apidocs/qits-database.
+# The API of qits-database-service. Edit it by hand, then run openapigen (README.md):
+# internal/apigen, the types and routes of the service, is generated from it. Properties stand in
+# the order they are sent. The release publishes it as @apidocs/qits-database.
 openapi: 3.1.0
 info:
   title: qits-database

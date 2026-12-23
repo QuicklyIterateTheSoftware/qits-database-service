@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"qits.wohlben.eu/qits-database-service/internal/apigen"
 	"qits.wohlben.eu/qits-database-service/internal/collector"
 	"qits.wohlben.eu/qits-database-service/internal/testkit"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
@@ -49,7 +50,7 @@ func TestStatusNeedsARole(t *testing.T) {
 	}
 	for _, role := range []string{auth.RoleAdmin, auth.RoleAgent, auth.RoleSystem} {
 		code, body := get(t, srv.URL+"/database/api/status", idp.Mint(t, []string{role}, "u"))
-		var s collector.Status
+		var s apigen.DatabaseStatus
 		if code != http.StatusOK || json.Unmarshal([]byte(body), &s) != nil || !s.Up || s.Tables != 3 {
 			t.Fatalf("%s: %d %s", role, code, body)
 		}
