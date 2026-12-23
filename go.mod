@@ -12,7 +12,7 @@ require (
 	qits.wohlben.eu/qits-certificates-golden-masters v0.20261218.144305
 	qits.wohlben.eu/qits-deployments-goservice-golden-masters v0.20261223.144251
 	qits.wohlben.eu/qits-idp-golden-masters v0.20261219.212634
-	qits.wohlben.eu/qits-integrations-golib v0.20261223.123329
+	qits.wohlben.eu/qits-integrations-golib v0.20261223.155007
 	qits.wohlben.eu/qits-observability-golden-masters v0.20261223.104112
 )
 
