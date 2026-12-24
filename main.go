@@ -49,7 +49,8 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		return err
 	}
 	// The service's own bearer: for qits-deployments' read API and the
-	// export. Without an idp client (a local run) it calls without one.
+	// export. Without an idp client (a local run) it calls the read API
+	// without one and exports nothing.
 	var tokens *auth.ClientCredentials
 	switch t, err := auth.FromEnv(); {
 	case errors.Is(err, auth.ErrNotConfigured):
@@ -67,13 +68,18 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		return fmt.Errorf("the monitoring connection: %w", err)
 	}
 
-	shutdownTelemetry, err := telemetry.Setup(ctx, telemetry.Options{Tokens: tokenSource, MetricInterval: cfg.RuntimeMetricInterval})
-	exporting := true
-	switch {
-	case errors.Is(err, telemetry.ErrNoEndpoint):
-		shutdownTelemetry, exporting = func(context.Context) error { return nil }, false
-	case err != nil:
-		return err
+	// No idp client, no export: a run started by hand must not send unsigned
+	// telemetry to the live platform.
+	shutdownTelemetry, exporting := func(context.Context) error { return nil }, false
+	if tokens != nil {
+		shutdown, err := telemetry.Setup(ctx, telemetry.Options{Tokens: tokenSource, MetricInterval: cfg.RuntimeMetricInterval})
+		switch {
+		case errors.Is(err, telemetry.ErrNoEndpoint):
+		case err != nil:
+			return err
+		default:
+			shutdownTelemetry, exporting = shutdown, true
+		}
 	}
 	defer shutdownTelemetry(context.Background())
 	log := newLogger(Publisher, exporting, os.Stderr)
@@ -85,13 +91,17 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 	}()
 
 	var sink collector.Sink
-	switch sender, err := otlpsend.New(ctx, otlpsend.Options{Tokens: tokenSource}); {
-	case errors.Is(err, telemetry.ErrNoEndpoint):
-		log.Warn("no telemetry endpoint; the database metrics are read but not sent")
-	case err != nil:
-		return err
-	default:
-		sink = sender
+	if tokens == nil {
+		log.Warn("no idp client, so nothing is exported; the database metrics are read but not sent")
+	} else {
+		switch sender, err := otlpsend.New(ctx, otlpsend.Options{Tokens: tokenSource}); {
+		case errors.Is(err, telemetry.ErrNoEndpoint):
+			log.Warn("no telemetry endpoint; the database metrics are read but not sent")
+		case err != nil:
+			return err
+		default:
+			sink = sender
+		}
 	}
 
 	var ownerSource owners.Source

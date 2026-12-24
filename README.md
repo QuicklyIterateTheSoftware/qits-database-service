@@ -37,6 +37,8 @@ Reads the platform Postgres's own statistics and sends them as OTel metrics to q
   read: a running query is labelled by its `query_id` and the `pg_stat_statements` text of that id,
   or `-`. A text with the word `password`, or any CREATE or ALTER of a ROLE or USER, never becomes a
   label. Labels keep at most 120 characters.
+- Without an idp client (a run started by hand) it sends no telemetry at all: the database metrics
+  are read but not sent, and it logs one warning.
 - When Postgres is down it sends `qits.db.up 0` and keeps trying; its health stays up.
 - When `pg_stat_statements` is missing it logs one warning and leaves those metrics out.
 
