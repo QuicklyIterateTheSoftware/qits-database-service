@@ -1,23 +1,21 @@
 // Package testkit gives the tests a real Postgres with pg_stat_statements
 // preloaded, and a monitoring role that has pg_monitor and nothing more.
 //
-// The Postgres is qits-integrations-golib/pgtest's embedded one. pgtest starts
-// it without shared_preload_libraries, so Postgres sets the library with
-// ALTER SYSTEM and restarts the server once per test package with its own
-// pg_ctl, which keeps pgtest's start options.
+// qits-integrations-golib/pgtest's embedded Postgres runs without
+// shared_preload_libraries, may keep its data in memory, and counts as dead
+// once it is stopped, so it cannot be restarted with the library. So Postgres
+// starts a second server from pgtest's binaries, once per test package, with
+// the library preloaded; Main stops it.
 //
-// That restart, and the fixed names the tests use (the databases shop and
-// e2e, the roles leaky and qits_monitor), need a server no other process
-// uses. pgtest shares one server between every test process with the same
-// TMPDIR, and uses QITS_PGTEST_DSN's server when that is set; so Main gives
-// each test process a TMPDIR of its own and unsets QITS_PGTEST_DSN, and every
-// package of this repository runs on a private server, as with a pgtest that
-// starts one server per process. Tests of one package still share theirs.
+// The fixed names the tests use (the databases shop and e2e, the roles leaky
+// and qits_monitor) are on that server, which no other process uses. Tests of
+// one package share theirs.
 package testkit
 
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -36,18 +34,16 @@ import (
 func Main(m *testing.M) { os.Exit(run(m)) }
 
 func run(m *testing.M) int {
-	// pgtest reads both when it first starts its server, after this.
+	// The server needs pgtest's binaries, which QITS_PGTEST_DSN's has not.
 	os.Unsetenv("QITS_PGTEST_DSN")
 	dir, err := os.MkdirTemp("", "qits-database-testkit-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "testkit:", err)
 		return 1
 	}
+	serverDir = dir
 	defer os.RemoveAll(dir)
-	if err := os.Setenv("TMPDIR", dir); err != nil {
-		fmt.Fprintln(os.Stderr, "testkit:", err)
-		return 1
-	}
+	defer func() { stop() }()
 	return pgtest.Run(m)
 }
 
@@ -68,16 +64,8 @@ var (
 // monitoring role in place.
 func Postgres(t testing.TB) string {
 	t.Helper()
-	// pg_stat_statements is created in, and the tests read it from, the
-	// database postgres: name it, rather than whichever database pgtest's DSN
-	// carries.
-	u, err := url.Parse(pgtest.DSN(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	u.Path = "/postgres"
-	dsn := u.String()
-	once.Do(func() { superDSN, setupErr = prepare(dsn) })
+	admin := pgtest.AdminDSN(t)
+	once.Do(func() { superDSN, setupErr = prepare(admin) })
 	if setupErr != nil {
 		t.Fatalf("testkit: %v", setupErr)
 	}
@@ -105,48 +93,74 @@ func WithUser(t testing.TB, dsn, user, password, database string) string {
 	return u.String()
 }
 
-func prepare(dsn string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	conn, err := pgx.Connect(ctx, dsn)
+// serverDir holds the package's server; stop ends it.
+var (
+	serverDir string
+	stop      = func() {}
+)
+
+// start starts the server from the binaries of the Postgres at admin, and
+// answers its superuser DSN to the database postgres.
+func start(ctx context.Context, admin string) (string, error) {
+	conn, err := pgx.Connect(ctx, admin)
 	if err != nil {
 		return "", err
 	}
-	var preload, dataDir string
-	if err := conn.QueryRow(ctx, "SELECT current_setting('shared_preload_libraries'), current_setting('data_directory')").
-		Scan(&preload, &dataDir); err != nil {
-		conn.Close(ctx)
+	var bin string
+	err = conn.QueryRow(ctx, "SELECT setting FROM pg_config WHERE name = 'BINDIR'").Scan(&bin)
+	conn.Close(ctx)
+	if err != nil {
 		return "", err
 	}
-	if !strings.Contains(preload, "pg_stat_statements") {
-		if _, err := conn.Exec(ctx, "ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements'"); err != nil {
-			conn.Close(ctx)
-			return "", err
-		}
-		// As the platform image does: utility statements (CREATE DATABASE
-		// and the like) stay out of pg_stat_statements.
-		if _, err := conn.Exec(ctx, "ALTER SYSTEM SET pg_stat_statements.track_utility = off"); err != nil {
-			conn.Close(ctx)
-			return "", err
-		}
-		if _, err := conn.Exec(ctx, "ALTER SYSTEM SET track_io_timing = on"); err != nil {
-			conn.Close(ctx)
-			return "", err
-		}
-		conn.Close(ctx)
-		// pgtest keeps the binaries beside the data directory.
-		pgctl := filepath.Join(filepath.Dir(dataDir), "binaries", "bin", "pg_ctl")
-		// The server pg_ctl starts keeps its output open, so the output goes
-		// to a file: a pipe would never close.
-		logFile := filepath.Join(filepath.Dir(dataDir), "restart.log")
-		cmd := exec.CommandContext(ctx, pgctl, "restart", "-w", "-m", "fast", "-t", "60", "-D", dataDir, "-l", logFile)
-		if err := cmd.Run(); err != nil {
-			out, _ := os.ReadFile(logFile)
-			return "", fmt.Errorf("restart Postgres with pg_stat_statements: %w: %s", err, out)
-		}
-		if conn, err = connectRetry(ctx, dsn); err != nil {
-			return "", err
-		}
+	port, err := freePort()
+	if err != nil {
+		return "", err
+	}
+	data, passwords, log := filepath.Join(serverDir, "data"), filepath.Join(serverDir, "password"), filepath.Join(serverDir, "log")
+	if err := os.WriteFile(passwords, []byte("postgres"), 0o600); err != nil {
+		return "", err
+	}
+	if out, err := exec.CommandContext(ctx, filepath.Join(bin, "initdb"), "--no-sync", "-A", "password", "-U", "postgres", "--pwfile", passwords, "-D", data).CombinedOutput(); err != nil {
+		return "", fmt.Errorf("initdb: %w: %s", err, out)
+	}
+	// As the platform image does: utility statements (CREATE DATABASE and the
+	// like) stay out of pg_stat_statements.
+	options := "-p " + port
+	for _, setting := range []string{"shared_preload_libraries=pg_stat_statements", "pg_stat_statements.track_utility=off", "track_io_timing=on",
+		"listen_addresses=127.0.0.1", "unix_socket_directories=", "fsync=off", "synchronous_commit=off", "full_page_writes=off", "max_wal_size=32MB", "min_wal_size=32MB"} {
+		options += " -c " + setting
+	}
+	// The server keeps its output open, so it goes to a file: a pipe would
+	// never close.
+	pgctl := filepath.Join(bin, "pg_ctl")
+	if err := exec.CommandContext(ctx, pgctl, "start", "-w", "-t", "60", "-D", data, "-l", log, "-o", options).Run(); err != nil {
+		out, _ := os.ReadFile(log)
+		return "", fmt.Errorf("start Postgres with pg_stat_statements: %w: %s", err, out)
+	}
+	stop = func() { _ = exec.Command(pgctl, "stop", "-w", "-m", "immediate", "-D", data).Run() }
+	return "postgres://postgres:postgres@127.0.0.1:" + port + "/postgres?sslmode=disable", nil
+}
+
+func freePort() (string, error) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	defer l.Close()
+	_, port, err := net.SplitHostPort(l.Addr().String())
+	return port, err
+}
+
+func prepare(admin string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	dsn, err := start(ctx, admin)
+	if err != nil {
+		return "", err
+	}
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return "", err
 	}
 	defer conn.Close(context.Background())
 	for _, stmt := range []string{
@@ -161,19 +175,6 @@ func prepare(dsn string) (string, error) {
 		}
 	}
 	return dsn, nil
-}
-
-func connectRetry(ctx context.Context, dsn string) (*pgx.Conn, error) {
-	var last error
-	for range 50 {
-		conn, err := pgx.Connect(ctx, dsn)
-		if err == nil {
-			return conn, nil
-		}
-		last = err
-		time.Sleep(100 * time.Millisecond)
-	}
-	return nil, last
 }
 
 // Exec runs statements on dsn, failing t on the first error.
