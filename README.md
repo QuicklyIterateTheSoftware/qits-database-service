@@ -113,7 +113,7 @@ go test -race ./...
 it (qits-4859). The release refuses stale code, and any route registered by hand that
 `openapigen.yaml` does not name with a reason.
 
-The tests start an embedded Postgres (`qits-integrations-golib/pgtest`) and restart it once with
-`pg_stat_statements` preloaded. The contract tests link libpact_ffi; on a workstation point
-`CGO_LDFLAGS=-L<dir>` and `LD_LIBRARY_PATH=<dir>` at it. `QITS_GOLDEN_UPDATE=true` rewrites the golden
-masters and pacts.
+The tests start an embedded Postgres (`qits-integrations-golib/pgtest`). The packages that need
+`pg_stat_statements` each start a second Postgres from the same binaries with it preloaded, and stop it
+at the end. The contract tests link libpact_ffi; on a workstation point `CGO_LDFLAGS=-L<dir>` and
+`LD_LIBRARY_PATH=<dir>` at it. `QITS_GOLDEN_UPDATE=true` rewrites the golden masters and pacts.

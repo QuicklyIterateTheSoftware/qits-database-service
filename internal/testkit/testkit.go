@@ -5,7 +5,8 @@
 // shared_preload_libraries, may keep its data in memory, and counts as dead
 // once it is stopped, so it cannot be restarted with the library. So Postgres
 // starts a second server from pgtest's binaries, once per test package, with
-// the library preloaded; Main stops it.
+// the library preloaded; Main stops it. It stops it with a signal of its own:
+// pgtest may have removed the binaries, pg_ctl with them, when its Run returns.
 //
 // The fixed names the tests use (the databases shop and e2e, the roles leaky
 // and qits_monitor) are on that server, which no other process uses. Tests of
@@ -13,15 +14,20 @@
 package testkit
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -33,7 +39,7 @@ import (
 // Main runs the package's tests with a pgtest Postgres of the process's own.
 func Main(m *testing.M) { os.Exit(run(m)) }
 
-func run(m *testing.M) int {
+func run(m *testing.M) (code int) {
 	// The server needs pgtest's binaries, which QITS_PGTEST_DSN's has not.
 	os.Unsetenv("QITS_PGTEST_DSN")
 	dir, err := os.MkdirTemp("", "qits-database-testkit-")
@@ -42,9 +48,23 @@ func run(m *testing.M) int {
 		return 1
 	}
 	serverDir = dir
-	defer os.RemoveAll(dir)
-	defer func() { stop() }()
+	defer func() { code = finish(code, stop, dir) }()
 	return pgtest.Run(m)
+}
+
+// finish stops the server, then removes its directory, and answers the exit
+// code. A failed stop fails the package, as go test hides what a passing one
+// prints, and keeps the directory: the server may still use it.
+func finish(code int, stop func() error, dir string) int {
+	if err := stop(); err != nil {
+		fmt.Fprintln(os.Stderr, "testkit:", err)
+		if code == 0 {
+			return 1
+		}
+		return code
+	}
+	os.RemoveAll(dir)
+	return code
 }
 
 // MonitorUser and MonitorPassword are the monitoring role's credentials.
@@ -96,8 +116,11 @@ func WithUser(t testing.TB, dsn, user, password, database string) string {
 // serverDir holds the package's server; stop ends it.
 var (
 	serverDir string
-	stop      = func() {}
+	stop      = func() error { return nil }
 )
+
+// stopWait is how long the server has to end.
+const stopWait = 10 * time.Second
 
 // start starts the server from the binaries of the Postgres at admin, and
 // answers its superuser DSN to the database postgres.
@@ -112,11 +135,17 @@ func start(ctx context.Context, admin string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return startFrom(ctx, bin, serverDir, &stop)
+}
+
+// startFrom starts a server in dir from the binaries in bin, and sets stop to
+// what ends it.
+func startFrom(ctx context.Context, bin, dir string, stop *func() error) (string, error) {
 	port, err := freePort()
 	if err != nil {
 		return "", err
 	}
-	data, passwords, log := filepath.Join(serverDir, "data"), filepath.Join(serverDir, "password"), filepath.Join(serverDir, "log")
+	data, passwords, log := filepath.Join(dir, "data"), filepath.Join(dir, "password"), filepath.Join(dir, "log")
 	if err := os.WriteFile(passwords, []byte("postgres"), 0o600); err != nil {
 		return "", err
 	}
@@ -133,12 +162,57 @@ func start(ctx context.Context, admin string) (string, error) {
 	// The server keeps its output open, so it goes to a file: a pipe would
 	// never close.
 	pgctl := filepath.Join(bin, "pg_ctl")
+	// Set first: a start that gives up waiting leaves the server running.
+	*stop = func() error { return stopServer(data, stopWait) }
 	if err := exec.CommandContext(ctx, pgctl, "start", "-w", "-t", "60", "-D", data, "-l", log, "-o", options).Run(); err != nil {
 		out, _ := os.ReadFile(log)
 		return "", fmt.Errorf("start Postgres with pg_stat_statements: %w: %s", err, out)
 	}
-	stop = func() { _ = exec.Command(pgctl, "stop", "-w", "-m", "immediate", "-D", data).Run() }
 	return "postgres://postgres:postgres@127.0.0.1:" + port + "/postgres?sslmode=disable", nil
+}
+
+// stopServer ends the server on data as pg_ctl stop -m immediate does, without
+// needing any program of Postgres, and waits up to wait for it to be gone.
+func stopServer(data string, wait time.Duration) error {
+	raw, err := os.ReadFile(filepath.Join(data, "postmaster.pid"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("stop Postgres on %s: %w", data, err)
+	}
+	first, _, _ := strings.Cut(string(raw), "\n")
+	pid, err := strconv.Atoi(strings.TrimSpace(first))
+	// 0 and below name process groups, and 1 is init.
+	if err != nil || pid <= 1 {
+		return fmt.Errorf("stop Postgres on %s: no pid of a server in postmaster.pid: %q", data, first)
+	}
+	if err := syscall.Kill(pid, syscall.SIGQUIT); errors.Is(err, syscall.ESRCH) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("stop Postgres on %s, pid %d: %w", data, pid, err)
+	}
+	for deadline := time.Now().Add(wait); running(pid); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("stop Postgres on %s: pid %d still runs after %s", data, pid, wait)
+		}
+	}
+	return nil
+}
+
+// running: pid runs, and is no zombie that waits for a reaper, as in a
+// container without an init.
+func running(pid int) bool {
+	if syscall.Kill(pid, 0) != nil {
+		return false
+	}
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return !os.IsNotExist(err) || runtime.GOOS != "linux"
+	}
+	// The state follows the command, which is in parentheses.
+	state := strings.TrimSpace(string(raw[bytes.LastIndexByte(raw, ')')+1:]))
+	return !strings.HasPrefix(state, "Z")
 }
 
 func freePort() (string, error) {
