@@ -139,12 +139,10 @@ func start(ctx context.Context, admin string) (string, error) {
 }
 
 // startFrom starts a server in dir from the binaries in bin, and sets stop to
-// what ends it.
+// what ends it. Another process can take the port between the pick and the
+// bind, so it is picked last, and a failed start takes another one, on the
+// same data directory.
 func startFrom(ctx context.Context, bin, dir string, stop *func() error) (string, error) {
-	port, err := freePort()
-	if err != nil {
-		return "", err
-	}
 	data, passwords, log := filepath.Join(dir, "data"), filepath.Join(dir, "password"), filepath.Join(dir, "log")
 	if err := os.WriteFile(passwords, []byte("postgres"), 0o600); err != nil {
 		return "", err
@@ -154,7 +152,7 @@ func startFrom(ctx context.Context, bin, dir string, stop *func() error) (string
 	}
 	// As the platform image does: utility statements (CREATE DATABASE and the
 	// like) stay out of pg_stat_statements.
-	options := "-p " + port
+	options := ""
 	for _, setting := range []string{"shared_preload_libraries=pg_stat_statements", "pg_stat_statements.track_utility=off", "track_io_timing=on",
 		"listen_addresses=127.0.0.1", "unix_socket_directories=", "fsync=off", "synchronous_commit=off", "full_page_writes=off", "max_wal_size=32MB", "min_wal_size=32MB"} {
 		options += " -c " + setting
@@ -164,12 +162,28 @@ func startFrom(ctx context.Context, bin, dir string, stop *func() error) (string
 	pgctl := filepath.Join(bin, "pg_ctl")
 	// Set first: a start that gives up waiting leaves the server running.
 	*stop = func() error { return stopServer(data, stopWait) }
-	if err := exec.CommandContext(ctx, pgctl, "start", "-w", "-t", "60", "-D", data, "-l", log, "-o", options).Run(); err != nil {
+	var last error
+	for range attempts {
+		port, err := pickPort()
+		if err != nil {
+			return "", err
+		}
+		err = exec.CommandContext(ctx, pgctl, "start", "-w", "-t", "60", "-D", data, "-l", log, "-o", "-p "+port+options).Run()
+		if err == nil {
+			return "postgres://postgres:postgres@127.0.0.1:" + port + "/postgres?sslmode=disable", nil
+		}
+		// The log holds every attempt's.
 		out, _ := os.ReadFile(log)
-		return "", fmt.Errorf("start Postgres with pg_stat_statements: %w: %s", err, out)
+		last = fmt.Errorf("start Postgres with pg_stat_statements: %w: %s", err, out)
 	}
-	return "postgres://postgres:postgres@127.0.0.1:" + port + "/postgres?sslmode=disable", nil
+	return "", last
 }
+
+// attempts is how many ports startFrom tries.
+const attempts = 3
+
+// pickPort is freePort; a test replaces it to hand out a taken port.
+var pickPort = freePort
 
 // stopServer ends the server on data as pg_ctl stop -m immediate does, without
 // needing any program of Postgres, and waits up to wait for it to be gone.

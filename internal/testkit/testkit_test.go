@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,21 +22,107 @@ import (
 
 func TestMain(m *testing.M) { Main(m) }
 
+// binDir is the directory of pgtest's binaries.
+func binDir(ctx context.Context, t *testing.T) string {
+	t.Helper()
+	conn, err := pgx.Connect(ctx, pgtest.AdminDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	var bin string
+	if err := conn.QueryRow(ctx, "SELECT setting FROM pg_config WHERE name = 'BINDIR'").Scan(&bin); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+// ownServer is a directory for a server of the test's own, and its stop, which
+// startFrom sets and the end of the test calls. The directory is under
+// serverDir, not t.TempDir, which would remove the data of a server that did
+// not stop.
+func ownServer(t *testing.T) (string, *func() error) {
+	t.Helper()
+	dir, err := os.MkdirTemp(serverDir, "own-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := func() error { return nil }
+	t.Cleanup(func() {
+		if err := stop(); err != nil {
+			t.Error(err)
+		}
+	})
+	return dir, &stop
+}
+
+// handOut makes startFrom try a port that is taken the first times, and
+// answers it with the count of ports picked.
+func handOut(t *testing.T, times int) (string, *int) {
+	t.Helper()
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	_, taken, err := net.SplitHostPort(l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	picks, saved := 0, pickPort
+	pickPort = func() (string, error) {
+		if picks++; picks <= times {
+			return taken, nil
+		}
+		return freePort()
+	}
+	t.Cleanup(func() { pickPort = saved })
+	return taken, &picks
+}
+
+// A port another process took between the pick and the start costs one attempt.
+func TestStartLeavesATakenPort(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	bin := binDir(ctx, t)
+	dir, stopOwn := ownServer(t)
+	taken, picks := handOut(t, 1)
+	dsn, err := startFrom(ctx, bin, dir, stopOwn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *picks != 2 || strings.Contains(dsn, ":"+taken+"/") {
+		t.Errorf("%d ports picked, want 2; the taken port is %s, the server's DSN %s", *picks, taken, dsn)
+	}
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close(ctx)
+}
+
+// With every port taken startFrom gives up, and says why with Postgres's log.
+func TestStartFailsWhenEveryPortIsTaken(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	bin := binDir(ctx, t)
+	dir, stopOwn := ownServer(t)
+	_, picks := handOut(t, attempts)
+	_, err := startFrom(ctx, bin, dir, stopOwn)
+	if err == nil || !strings.Contains(err.Error(), "Address already in use") {
+		t.Errorf("want an error with the log of Postgres, got %v", err)
+	}
+	if *picks != attempts {
+		t.Errorf("%d ports picked, want %d", *picks, attempts)
+	}
+}
+
 // pgtest removes its binaries before Main stops the server, so the stop must
 // not need them.
 func TestStopWithoutTheBinaries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	conn, err := pgx.Connect(ctx, pgtest.AdminDSN(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var bin string
-	err = conn.QueryRow(ctx, "SELECT setting FROM pg_config WHERE name = 'BINDIR'").Scan(&bin)
-	conn.Close(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	bin := binDir(ctx, t)
 
 	// A copy to remove: pgtest's binaries are shared with other processes. The
 	// whole tree, as Postgres finds its share and lib folders from bin.
@@ -43,19 +130,8 @@ func TestStopWithoutTheBinaries(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "cp", "-RL", filepath.Dir(bin), binaries).CombinedOutput(); err != nil {
 		t.Fatalf("copy the binaries: %v: %s", err, out)
 	}
-	// Under serverDir, not t.TempDir, which would remove the data of a server
-	// that did not stop.
-	dir, err := os.MkdirTemp(serverDir, "stop-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopOwn := func() error { return nil }
-	t.Cleanup(func() {
-		if err := stopOwn(); err != nil {
-			t.Error(err)
-		}
-	})
-	if _, err := startFrom(ctx, filepath.Join(binaries, filepath.Base(bin)), dir, &stopOwn); err != nil {
+	dir, stopOwn := ownServer(t)
+	if _, err := startFrom(ctx, filepath.Join(binaries, filepath.Base(bin)), dir, stopOwn); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "data", "postmaster.pid"))
@@ -71,7 +147,7 @@ func TestStopWithoutTheBinaries(t *testing.T) {
 	if err := os.RemoveAll(binaries); err != nil {
 		t.Fatal(err)
 	}
-	if err := stopOwn(); err != nil {
+	if err := (*stopOwn)(); err != nil {
 		t.Fatal(err)
 	}
 	if running(pid) {
