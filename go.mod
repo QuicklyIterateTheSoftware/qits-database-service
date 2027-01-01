@@ -11,8 +11,8 @@ require (
 	google.golang.org/protobuf v1.36.12
 	qits.wohlben.eu/qits-certificates-golden-masters v0.20261225.61051
 	qits.wohlben.eu/qits-deployments-goservice-golden-masters v0.20261230.182657
-	qits.wohlben.eu/qits-idp-golden-masters v0.20261228.175516
-	qits.wohlben.eu/qits-integrations-golib v0.20261231.81455
+	qits.wohlben.eu/qits-idp-golden-masters v0.20261231.174832
+	qits.wohlben.eu/qits-integrations-golib v0.20270101.125116
 	qits.wohlben.eu/qits-observability-golden-masters v0.20261230.114627
 )
 
